@@ -31,6 +31,7 @@ Seeker LFG replaces Forever's Looking for Group window with one that looks and f
 - **The seat you'd fill:** a group's first open seat shows one of your roles they still need, lit green.
 - **Lockouts:** groups for a raid or dungeon you're saved to show the game's lockout icon, and ones listed only for those are greyed out at the bottom.
 - **Fill my group:** for leaders, one click shows the players who'd fill your group's missing roles, with full XP for it. **Invite N to fill** on the Players list then invites the ones at the top who'd fill your open seats (scarce roles first, full XP, not already asked), after showing you who.
+- **Find a dungeon fast:** search boxes on the List yourself page and in Browse's activity menu, by name or the usual short one ("brd", "mara").
 - **Where the players are:** the activity menu shows how many groups and players were listed for each dungeon at your last search ("Maraudon 3/7").
 - **XP check before you invite:** the Invite button's tooltip warns when a player would cost your party XP in your dungeon ("Bob (47) would mean no kill XP in Deadmines for your party").
 - **Old listings:** listings up for 20 minutes or more say so ("45m old"); **Hide old listings** in the filters hides them.

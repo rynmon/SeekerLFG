@@ -1123,9 +1123,25 @@ local function SafeLower(s)
     return ok and r or ""
 end
 
+-- Does an activity match a search? By its name, or the usual abbreviations ("brd", "mara": Chat.lua
+-- knows them). needle is lower case; an empty one matches everything.
+local aliasNeedle, aliasIDs
+function ns.ActivityMatches(id, needle)
+    if not needle or needle == "" then return true end
+    local a = ns.GetActivity(id)
+    if SafeLower(ns.GetActivityName(id)):find(needle, 1, true)
+        or SafeLower(a and a.fullName):find(needle, 1, true) then return true end
+    if needle ~= aliasNeedle then
+        aliasNeedle, aliasIDs = needle, {}
+        local ok, ids = pcall(ns.ActivitiesNamed, needle)
+        for _, found in ipairs(ok and ids or {}) do aliasIDs[found] = true end
+    end
+    return aliasIDs[id] or false
+end
+
 local function MatchesText(e, needle)
+    for _, id in ipairs(e.activityIDs) do if ns.ActivityMatches(id, needle) then return true end end
     local parts = { e.leaderName, e.info.name, e.info.comment }
-    for _, id in ipairs(e.activityIDs) do parts[#parts + 1] = ns.GetActivityName(id) end
     for _, p in ipairs(e.members) do
         parts[#parts + 1] = p.name
         parts[#parts + 1] = p.className

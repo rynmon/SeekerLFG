@@ -7,6 +7,19 @@ local _, ns = ...
 
 ns.CHANGELOG = {
 	{
+		version = "1.2.1",
+		date = "3 December 2026",
+		sections = {
+			{ "New", {
+				{ "Search your activities.", "The List yourself page has a search box above its activities, and Browse's activity menu has one while it's open. Both know the usual short names (\"brd\", \"mara\"), and so does the results search in the filter panel." },
+				{ "Search your whispers.", "The People tab's search box now covers Whispers too, by name or message." },
+			} },
+			{ "Fixed", {
+				{ "How others will see you.", "Listed for the place you're in, the preview says \"inside\", as Browse does, instead of naming the zone twice." },
+			} },
+		},
+	},
+	{
 		version = "1.2.0",
 		date = "29 November 2026",
 		sections = {

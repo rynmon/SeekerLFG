@@ -365,6 +365,51 @@ local function Dropdown(parent, width, build, getText)
     return b
 end
 
+-- A search box for a long dropdown menu: while the menu's open it takes the place of the dropdown's
+-- text, and typing rebuilds the open menu (dd.search is what's typed, in lower case). canSearch says
+-- whether there's anything to search.
+local function MenuSearch(dd, name, canSearch)
+    dd.search = ""
+    if not (dd.RegisterCallback and dd.GenerateMenu and dd.IsMenuOpen) then return end
+    local box = TryCreate("EditBox", name, dd, "SearchBoxTemplate")
+    if not box then return end
+    box:SetPoint("LEFT", 10, 0)
+    box:SetPoint("RIGHT", -28, 0) -- the arrow stays clickable, to close the menu
+    box:SetHeight(20)
+    box:SetAutoFocus(false)
+    -- Above the menu, on a solid background: a menu too tall for the room below (or above) the
+    -- dropdown is moved over it by the game.
+    box:SetFrameStrata("TOOLTIP")
+    local bg = box:CreateTexture(nil, "BACKGROUND", nil, -8)
+    bg:SetPoint("TOPLEFT", -7, 2)
+    bg:SetPoint("BOTTOMRIGHT", 2, -2)
+    bg:SetColorTexture(0.06, 0.05, 0.04, 1)
+    box:Hide()
+    -- Clicks here don't close the menu (the game closes it on a click anywhere it doesn't know).
+    local function Keep(_, _, event) return event == "GLOBAL_MOUSE_DOWN" end
+    box.HandlesGlobalMouseEvent = Keep
+    if box.clearButton then box.clearButton.HandlesGlobalMouseEvent = Keep end
+    box:HookScript("OnTextChanged", function(self)
+        local t = strtrim(self:GetText() or ""):lower()
+        if t == dd.search then return end
+        dd.search = t
+        if dd:IsMenuOpen() then dd:GenerateMenu() end
+    end)
+    box:SetScript("OnEnterPressed", box.ClearFocus)
+    dd:RegisterCallback("OnMenuOpen", function()
+        if not canSearch() then return end
+        if dd.Text then dd.Text:SetAlpha(0) end
+        box:Show()
+    end, box)
+    dd:RegisterCallback("OnMenuClose", function()
+        dd.search = ""
+        box:SetText("")
+        box:ClearFocus()
+        box:Hide()
+        if dd.Text then dd.Text:SetAlpha(1) end
+    end, box)
+end
+
 local function Radio(root, text, isSelected, onSelect)
     root:CreateRadio(text, isSelected, function()
         onSelect()
@@ -2486,13 +2531,16 @@ local function BuildFrame()
         end
         if anyCounts then root:CreateTitle(L["|cff66bbffgroups|r / players listed at your last search"]) end
 
-        -- Quick picks
-        root:CreateButton(L["All activities"], function()
-            ns.ClearActivitySelection()
-            RefreshDropdowns()
-            ns.Render()
-        end)
-        if #sections.full > 0 then
+        -- Quick picks (not while searching the menu)
+        local needle = f.actDD and f.actDD.search or ""
+        if needle == "" then
+            root:CreateButton(L["All activities"], function()
+                ns.ClearActivitySelection()
+                RefreshDropdowns()
+                ns.Render()
+            end)
+        end
+        if needle == "" and #sections.full > 0 then
             root:CreateButton((L["Every one with full XP for me (%d)"]):format(#sections.full), function()
                 ns.ClearActivitySelection()
                 for _, id in ipairs(sections.full) do ns.SetActivitySelected(id, true) end
@@ -2536,6 +2584,23 @@ local function BuildFrame()
             elseif range ~= "" and box.SetText then
                 box:SetText(name .. "  " .. sec.color .. range .. "|r")
             end
+        end
+
+        -- Searching: just the matches, under their XP headings.
+        if needle ~= "" then
+            local any = false
+            for _, sec in ipairs(ns.ACTIVITY_SECTIONS) do
+                local titled = false
+                for _, id in ipairs(sections[sec.key]) do
+                    if ns.ActivityMatches(id, needle) then
+                        if not titled then root:CreateTitle(sec.title) end
+                        titled, any = true, true
+                        AddBox(root, id)
+                    end
+                end
+            end
+            if not any then root:CreateTitle(L["No activities match that."]) end
+            return
         end
 
         if db.activityGrouping == "game" then
@@ -2587,6 +2652,7 @@ local function BuildFrame()
         end
     end, ActivityDropdownText)
     f.actDD:SetPoint("LEFT", f.catDD, "RIGHT", 6, 0)
+    MenuSearch(f.actDD, "SeekerLFGMenuSearch", function() return not db.searchSelf and db.categoryID ~= nil end)
 
     -- Search Again, built exactly as the game's (its browse page's RefreshButton): a square button
     -- with the blue refresh arrow, which nudges down while pressed.

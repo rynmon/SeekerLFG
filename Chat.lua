@@ -133,6 +133,12 @@ local function FindActivities(t)
     return ids
 end
 
+-- The activities a search text names, abbreviations included ("brd", "sm cath"), or nil.
+function ns.ActivitiesNamed(text)
+    if not text:find("%w") then return nil end
+    return FindActivities(Normalize(text))
+end
+
 local ROLE_WORDS = { tank = { "tank", "tanks", "mt" }, healer = { "heal", "healer", "heals", "healz", "healers" }, dps = { "dps", "dd", "damage" } }
 
 -- "lfm" (a group looking for more), "lfg" (a player looking for a group), or nil. The most

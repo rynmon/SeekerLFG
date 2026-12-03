@@ -461,12 +461,23 @@ end
 local page, U
 local catView, actView, lockedView, details
 local rows, list, scroll = {}, {}, 0
+local search, searchCategory = "", nil -- the activity list's search text (lower case), and the category it's for
+
+-- The ones that match the search; all of them when there isn't one.
+local function Matching(ids)
+    if search == "" then return ids end
+    local out = {}
+    for _, id in ipairs(ids) do if ns.ActivityMatches(id, search) then out[#out + 1] = id end end
+    return out
+end
 
 -- The tree: one section per what an activity gives you in XP (Full XP for you, Above your level,
 -- Some XP, No XP for you), lowest level first, as the Browse activity menu.
+-- Searching, only matches show, with every heading open (and ticking a heading ticks its matches).
 local function Flatten()
     wipe(list)
     if not L.categoryID then return end
+    local searching = search ~= ""
     if ns.db.activityGrouping == "game" then
         -- The game's own activity groups, as its listing page: free-standing activities first,
         -- then each group under a heading that ticks all of it. Each activity keeps its XP
@@ -477,13 +488,14 @@ local function Flatten()
             local function Item(id, indent)
                 return { activityID = id, indent = indent, section = secByKey[ns.ActivityXPClass(id)] }
             end
+            local ids = Matching(g.activities)
             if g.groupID == 0 or not g.name then
-                for _, id in ipairs(g.activities) do list[#list + 1] = Item(id, 0) end
-            else
+                for _, id in ipairs(ids) do list[#list + 1] = Item(id, 0) end
+            elseif #ids > 0 then
                 local key = "g" .. g.groupID
-                list[#list + 1] = { group = { groupID = key, name = g.name, activities = g.activities }, collapsible = true }
-                if not L.collapsed[key] then
-                    for _, id in ipairs(g.activities) do list[#list + 1] = Item(id, 1) end
+                list[#list + 1] = { group = { groupID = key, name = g.name, activities = ids }, collapsible = not searching }
+                if searching or not L.collapsed[key] then
+                    for _, id in ipairs(ids) do list[#list + 1] = Item(id, 1) end
                 end
             end
         end
@@ -491,11 +503,11 @@ local function Flatten()
     end
     local sections = ns.ActivitySections(L.categoryID)
     for _, sec in ipairs(ns.ACTIVITY_SECTIONS) do
-        local ids = sections[sec.key]
+        local ids = Matching(sections[sec.key])
         if #ids > 0 then
             local g = { groupID = sec.key, name = sec.title, color = sec.color, activities = ids, section = sec.key }
-            list[#list + 1] = { group = g, collapsible = true }
-            if not L.collapsed[sec.key] then
+            list[#list + 1] = { group = g, collapsible = not searching }
+            if searching or not L.collapsed[sec.key] then
                 for _, id in ipairs(ids) do list[#list + 1] = { activityID = id, indent = 1, section = sec } end
             end
         end
@@ -648,6 +660,15 @@ local function RenderActivities()
         end
     end
     for i = visible + 1, #rows do rows[i]:Hide() end
+    actView.none:SetShown(search ~= "" and #list == 0)
+end
+
+local function ClearSearch()
+    search = ""
+    if actView and actView.search then
+        actView.search:SetText("")
+        actView.search:ClearFocus()
+    end
 end
 
 ---------------------------------------------------------------------------
@@ -768,7 +789,11 @@ UpdatePreview = function()
         what = T["|cff808080Pick a category|r"]
     end
     local zone = GetRealZoneText and GetRealZoneText() or ""
-    c.sub:SetText(what .. (zone ~= "" and ("  |cffd0d0d0" .. zone .. "|r") or ""))
+    local where = zone ~= "" and ("|cffd0d0d0" .. zone .. "|r") or ""
+    -- Already there: "inside", as Browse's cards say it.
+    local status, inID = ns.ZoneStatus(zone, ids)
+    if status == "in" then where = U.DungeonIcon(inID, 12) .. " |cff55ff55" .. T["inside"] .. "|r" end
+    c.sub:SetText(what .. (where ~= "" and ("  " .. where) or ""))
 
     local extras = {}
     if L.playstyle and HasPlaystyles() then extras[#extras + 1] = "|cff19ff19" .. GetGeneralPlaystyleString(L.playstyle) .. "|r" end
@@ -894,6 +919,17 @@ function ns.RefreshListingPage(filtersChanged)
         for i = #cats + 1, #catView.buttons do catView.buttons[i]:Hide() end
     else
         actView:Show()
+        if searchCategory ~= L.categoryID then
+            searchCategory = L.categoryID
+            ClearSearch()
+        end
+        -- The search: at the header's right, or beside Change category. Not where the game picks
+        -- the activity for you (Custom).
+        local info = ns.GetCategoryInfo(L.categoryID)
+        actView.search:SetShown(not (info and info.autoChooseActivity))
+        actView.search:ClearAllPoints()
+        if listed then actView.search:SetPoint("RIGHT", actView.header, "RIGHT", -10, -4)
+        else actView.search:SetPoint("RIGHT", actView.change, "LEFT", -8, 0) end
         actView.header.text:SetText(ns.GetCategoryName(L.categoryID) or "?")
         actView.change:SetShown(not listed)
         actView.allLevels:SetChecked(ns.IgnoringLevelRanges())
@@ -1054,6 +1090,28 @@ function ns.BuildListingPage(f, p)
         L.ClearUI()
         ns.RefreshListingPage()
     end)
+
+    local box = U.TryCreate("EditBox", "SeekerLFGActivitySearch", actView.header, "SearchBoxTemplate")
+        or CreateFrame("EditBox", "SeekerLFGActivitySearch", actView.header, "InputBoxTemplate")
+    box:SetSize(150, 20)
+    box:SetAutoFocus(false)
+    box:SetPoint("RIGHT", -10, -4)
+    box:HookScript("OnTextChanged", function(self)
+        local t = strtrim(self:GetText() or ""):lower()
+        if t == search then return end
+        search, scroll = t, 0
+        if actView:IsShown() then RenderActivities() end
+    end)
+    box:SetScript("OnEnterPressed", box.ClearFocus)
+    U.Tooltip(box, SEARCH or T["Search"], T["Find an activity by name, or the usual short one (\"brd\", \"mara\")."])
+    actView.search = box
+    actView.header.text:SetPoint("RIGHT", box, "LEFT", -12, 0)
+    actView.header.text:SetJustifyH("LEFT")
+    actView.header.text:SetWordWrap(false)
+    actView.none = U.Text(actView, "GameFontDisable")
+    actView.none:SetPoint("TOP", 0, -80)
+    actView.none:SetText(T["No activities match that."])
+    actView.none:Hide()
 
     actView.allLevels = U.Check(actView, LFG_LIST_IGNORE_SUGGESTED_LEVEL or T["Show all level ranges"],
         function() return ns.IgnoringLevelRanges() end,
@@ -1330,5 +1388,8 @@ function ns.BuildListingPage(f, p)
         FetchSavedInstances()
         ns.RefreshListingPage()
     end)
-    page:SetScript("OnHide", ReturnComment)
+    page:SetScript("OnHide", function()
+        ReturnComment()
+        ClearSearch()
+    end)
 end

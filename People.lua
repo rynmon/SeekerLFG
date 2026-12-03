@@ -675,12 +675,21 @@ local function SetIcon(tex, classFile)
     end
 end
 
+local function SearchText()
+    return page.search and strtrim(page.search:GetText() or ""):lower() or ""
+end
+
 local function Collect()
     wipe(data)
     if view == "whispers" then
+        local filter = SearchText()
         for _, w in ipairs(ns.InboxList()) do
             w.kind = "whisper"
-            data[#data + 1] = w
+            local match = filter == "" or (w.name or ""):lower():find(filter, 1, true)
+            for _, m in ipairs(w.messages) do
+                match = match or (m.text or ""):lower():find(filter, 1, true)
+            end
+            if match then data[#data + 1] = w end
         end
     elseif view == "runs" then
         local filter = page.search and strtrim(page.search:GetText() or ""):lower() or ""
@@ -773,7 +782,9 @@ local function Render()
 
     -- The empty list says what goes in it.
     if #data == 0 then
-        if view == "whispers" then
+        if view == "whispers" and SearchText() ~= "" then
+            page.empty:SetText(L["No whispers match that."])
+        elseif view == "whispers" then
             page.empty:SetText(ns.HasListing() and L["No whispers yet. Whispers you get while you're listed show up here, with Invite buttons."]
                 or L["You're not listed. List yourself or your group, and whispers you get while listed show up here."])
         elseif view == "runs" and page.search and strtrim(page.search:GetText() or "") ~= "" then
@@ -791,7 +802,9 @@ local function Render()
     local nWhispers = ns.InboxCount()
     page.whispersTab.text:SetText(nWhispers > 0 and (L["Whispers (%d)"]):format(nWhispers) or L["Whispers"])
     page.clear:SetShown(view == "whispers" and nWhispers > 0)
-    if page.search then page.search:SetShown(view ~= "whispers") end
+    if page.search and page.search.Instructions then
+        page.search.Instructions:SetText(view == "whispers" and L["Name or message"] or L["Name or dungeon"])
+    end
     if view == "whispers" then
         page.totals:SetText(ns.HasListing() and L["Listed: collecting whispers"] or L["Not listed"])
     elseif view == "runs" then
@@ -801,7 +814,7 @@ local function Render()
         for _ in pairs(ns.db.grouped) do n = n + 1 end
         page.totals:SetText((L["%d players remembered"]):format(n))
     end
-    if view == "whispers" then MarkInboxRead() end
+    if view == "whispers" and SearchText() == "" then MarkInboxRead() end -- a search may be hiding some
 end
 
 Refresh = function()
@@ -811,7 +824,10 @@ Refresh = function()
 end
 
 function ns.ShowPeople(which)
-    if which then view = which end
+    if which and which ~= view then
+        view = which
+        if page and page.search then page.search:SetText("") end -- each list starts unsearched
+    end
     ns.Show("people")
     Refresh()
 end
@@ -825,6 +841,8 @@ function ns.BuildPeoplePage(f, p)
     title:SetText(L["People"])
 
     local function SetView(v)
+        -- Each list starts unsearched.
+        if v ~= view and page.search then page.search:SetText("") end
         view = v
         scroll = 0
         Render()
@@ -851,6 +869,8 @@ function ns.BuildPeoplePage(f, p)
     search:HookScript("OnTextChanged", function() scroll = 0 Render() end)
     search:SetScript("OnEnterPressed", search.ClearFocus)
     page.search = search
+    -- Left in the box, it could hide new whispers when you come back.
+    page:HookScript("OnHide", function() search:SetText("") end)
 
     local inset = U.Inset(page)
     inset:SetPoint("TOPLEFT", 4, -62)
