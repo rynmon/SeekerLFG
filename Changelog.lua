@@ -7,6 +7,34 @@ local _, ns = ...
 
 ns.CHANGELOG = {
 	{
+		version = "1.2.0",
+		date = "29 November 2026",
+		sections = {
+			{ "New", {
+				{ "List again.", "Seeker remembers your last listing on each character (made here or in the game's own window): what it was for, its playstyle, voice chat and new player friendly. List again beside Create Listing on Browse, the List yourself page's List again button, /seeker relist, or a key (Keybindings > Seeker LFG) lists you the same way in one click. Dungeons you've outlevelled are left out." },
+				{ "Which filters are on, at a glance.", "With the filter panel folded away, a line under the top bar names the filters that are on (\"Full XP · Healer · Hide full\"). Click it to open the panel, or Clear to turn them off." },
+				{ "Clear filters.", "A list your filters have emptied says how many listings they hide, with a Clear filters button. Players and words you've hidden stay hidden." },
+				{ "Players already inside.", "Cards for players (and groups) already inside their dungeon have a green edge, so they're easy to spot." },
+				{ "Party ready.", "/seeker ready opens a small window showing where everyone in your party is and how many zones from the entrance, with a whisper button for each and Tell the party where to meet (\"Meet at the Maraudon entrance in Desolace\"). It closes once you're inside. To have it open by itself when your party fills for a dungeon, switch on Show who's where when my party fills in Options > AddOns > Seeker LFG." },
+				{ "Invite to fill.", "With Fill my group's players showing (or any time you lead a party, or are listed alone), Invite N to fill on the Players list invites the players at the top who'd fill your open seats: scarce roles first, full XP, not already asked. It lists them and asks before inviting." },
+				{ "Runs.", "The People tab's new Runs list keeps every dungeon or raid your group goes into: how long it took (a corpse run outside doesn't end it), who was in it, and who left early. Players who left a run early say so in their \"grouped with\" line." },
+				{ "Quick replies.", "Whispers on the People tab have a Reply button: one click whispers one of four short answers (\"Sorry, we're full now. Good luck!\", \"Invite coming!\"). Change them in Messages." },
+				{ "Listings per dungeon.", "The activity menu shows how many groups and players were listed for each dungeon at your last search (\"Maraudon 3/7\")." },
+				{ "XP check before you invite.", "The Invite button's tooltip warns when a player would cost your party XP in your dungeon (\"Bob (47) would mean no kill XP in Deadmines for your party\")." },
+				{ "Level-up news.", "On levelling up, you're told which dungeons now give you full XP (marked new in the activity menu) and which no longer do. It can be switched off in Options > AddOns > Seeker LFG." },
+				{ "Old listings.", "Listings up for 20 minutes or more say so on their card (\"45m old\"), as their players have often moved on; Hide old listings in the filters hides them." },
+				{ "How your listing is doing.", "While you're listed, the List yourself page and the minimap button's tooltip show how long you've been up and how many whispers it's brought (\"12m · 4 whispers (2 new)\"). The minimap tooltip also says what your last search found." },
+			} },
+			{ "Tidier", {
+				{ "A roomier top bar.", "The results search box moved into the filter panel, so the category and activity menus are wider again and long dungeon names fit. The cog sits in the window's top-right corner on every tab." },
+				{ "Less repetition on cards.", "Players in the dungeon's own zone show the zone in green without \"(same zone)\" on every card; a group's corner shows only how long ago it was listed when its seats already show its size; and \"+3\" after a dungeon now reads \"+3 more\" (the tooltip lists them)." },
+				{ "Your old listing.", "After you delist on your own, your old listing no longer lingers greyed out in Players (List again repeats it)." },
+				{ "A shorter bottom line.", "The group and player counts are in each list's heading, so the bottom line leaves them out and has room for what the dungeon means for your XP." },
+				{ "List again moved.", "On the List yourself page it sits beside \"Not listed\", clear of the cog." },
+			} },
+		},
+	},
+	{
 		version = "1.1.0",
 		date = "27 November 2026",
 		sections = {

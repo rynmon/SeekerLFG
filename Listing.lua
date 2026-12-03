@@ -266,6 +266,144 @@ function L.Post()
     if ok then SaveRoles() end
 end
 
+---------------------------------------------------------------------------
+-- List again: your last listing, in one click
+---------------------------------------------------------------------------
+-- Every listing you post (here or in the game's own window) is remembered for this character:
+-- what it was for, its playstyle, voice chat and new player friendly. The description isn't
+-- (the game only takes text typed into its box); the game keeps the last one in that box.
+local function RememberListing()
+    local entry = ns.HasListing() and ns.GetListing()
+    if not (entry and entry.activityIDs and #entry.activityIDs > 0) then return end
+    local ids = {}
+    for i, id in ipairs(entry.activityIDs) do ids[i] = id end
+    SeekerLFGCharDB = SeekerLFGCharDB or {}
+    SeekerLFGCharDB.lastListing = {
+        activityIDs = ids,
+        generalPlaystyle = entry.generalPlaystyle ~= 0 and entry.generalPlaystyle or nil,
+        voiceMode = entry.voiceMode,
+        newPlayerFriendly = entry.newPlayerFriendly and true or false,
+        time = time(),
+    }
+end
+
+-- When you listed (this character, kept over a reload): for "Listed 12m" on the page and the
+-- minimap button. Cleared when the game says you're no longer listed, or on logging in unlisted
+-- (logged out while listed, it would otherwise carry on from then); a new listing starts it again.
+local function TrackListedSince(event, arg1)
+    SeekerLFGCharDB = SeekerLFGCharDB or {}
+    if ns.HasListing() then
+        -- LFG_LIST_ACTIVE_ENTRY_UPDATE's first argument: true for a newly created listing.
+        local created = event == "LFG_LIST_ACTIVE_ENTRY_UPDATE" and arg1 == true
+        if created or not SeekerLFGCharDB.listedSince then SeekerLFGCharDB.listedSince = time() end
+    elseif event == "LFG_LIST_ACTIVE_ENTRY_UPDATE" or (event == "PLAYER_ENTERING_WORLD" and arg1 == true) then
+        SeekerLFGCharDB.listedSince = nil
+    end
+end
+
+-- Seconds you've been listed, or nil.
+function ns.ListedFor()
+    local since = ns.HasListing() and SeekerLFGCharDB and SeekerLFGCharDB.listedSince
+    return since and math.max(0, time() - since) or nil
+end
+
+do
+    local ev = CreateFrame("Frame")
+    ev:RegisterEvent("LFG_LIST_ACTIVE_ENTRY_UPDATE")
+    ev:RegisterEvent("PLAYER_ENTERING_WORLD")
+    ev:SetScript("OnEvent", function(_, event, arg1)
+        pcall(RememberListing)
+        pcall(TrackListedSince, event, arg1)
+    end)
+end
+
+-- "Listed 12m · 4 whispers (2 new)": how your listing is doing, for the page and the minimap button.
+-- With lead, it starts "Listed 12m"; without (after "Listed for Maraudon"), just "12m".
+function ns.ListingProgressText(lead)
+    local secs = ns.ListedFor()
+    if not secs then return nil end
+    local age = ns.UI and ns.UI.FormatAge and ns.UI.FormatAge(secs) or (math.floor(secs / 60) .. "m")
+    local bits = { lead and (T["Listed %s"]):format(age) or age }
+    local n = ns.InboxCount and ns.InboxCount() or 0
+    local new = ns.InboxUnread and ns.InboxUnread() or 0
+    if n == 0 then
+        bits[#bits + 1] = T["no whispers yet"]
+    else
+        bits[#bits + 1] = (n == 1 and T["1 whisper"] or (T["%d whispers"]):format(n))
+            .. (new > 0 and (T[" (%d new)"]):format(new) or "")
+    end
+    return table.concat(bits, "  ·  ")
+end
+
+-- Your last listing and the activities in it you can still list for (your level may have moved
+-- on), or nil.
+function ns.LastListing()
+    local last = SeekerLFGCharDB and SeekerLFGCharDB.lastListing
+    if not (last and last.activityIDs) then return nil end
+    local ids = {}
+    for _, id in ipairs(last.activityIDs) do
+        local a = ns.GetActivity(id)
+        if a and a.categoryID and tContains(ns.GetFilteredActivities(a.categoryID) or {}, id) then
+            ids[#ids + 1] = id
+            if #ids >= MaxActivities() then break end
+        end
+    end
+    if #ids == 0 then return nil end
+    return last, ids
+end
+
+-- What it was for, in words: "Maraudon", or "3 activities".
+function ns.LastListingText()
+    local _, ids = ns.LastListing()
+    if not ids then return nil end
+    if #ids == 1 then return ns.GetActivityName(ids[1]) end
+    return (LFGBROWSE_ACTIVITY_COUNT or T["%d activities"]):format(#ids)
+end
+
+-- List again as last time. Where the game needs something Seeker can't fill in (a playstyle that
+-- wasn't saved, or a description a category requires), the List yourself page opens with
+-- everything else ticked instead.
+function ns.Relist()
+    if ns.HasListing() then return end
+    if not ns.CanEditListing() then
+        ns.Print(LFG_LIST_ONLY_LEADER_CREATE or T["Only your group leader can list the group."])
+        return
+    end
+    local last, ids = ns.LastListing()
+    if not last then
+        ns.Print(T["Nothing to list again yet: list once, and Seeker remembers it."])
+        return
+    end
+    local a = ns.GetActivity(ids[1])
+    local info = a and ns.GetCategoryInfo(a.categoryID)
+    local needsText = info and info.autoChooseActivity and CommentText() == ""
+    if (HasPlaystyles() and not last.generalPlaystyle) or needsText then
+        -- Open the page with it filled in, to finish there.
+        L.SetCategory(a.categoryID)
+        for _, id in ipairs(ids) do if L.selected[id] ~= nil then L.selected[id] = true end end
+        L.playstyle = last.generalPlaystyle or L.playstyle
+        if HasVoiceModes() and last.voiceMode then L.voiceMode = last.voiceMode end
+        L.newPlayerFriendly = last.newPlayerFriendly
+        L.ResetCollapsed()
+        SetDirty(true)
+        if ns.ShowTab then ns.ShowTab("listing") end
+        return
+    end
+    ns.pendingListingUpdate = true
+    local ok, err = pcall(LFG.CreateListing, {
+        activityIDs = ids,
+        newPlayerFriendly = last.newPlayerFriendly and true or false,
+        generalPlaystyle = last.generalPlaystyle,
+        voiceMode = HasVoiceModes() and last.voiceMode or nil,
+    })
+    if not ok then
+        ns.pendingListingUpdate = false
+        ns.Print(T["Couldn't post the listing: "] .. tostring(err))
+        return
+    end
+    ns.Print((T["Listed again for %s."]):format(ns.LastListingText() or "?"))
+end
+
 function ns.RemoveListing()
     if not ns.HasListing() then return end
     ns.pendingListingUpdate = true
@@ -684,14 +822,22 @@ function ns.RefreshListingPage(filtersChanged)
     if listed then
         local entry = ns.GetListing()
         local n = entry and #entry.activityIDs or 0
+        -- How it's doing: how long you've been listed and the whispers it's brought (People tab).
         local whispers = ns.InboxCount and ns.InboxCount() or 0
+        local progress = ns.ListingProgressText()
         page.subtitle:SetText((T["|cff80ff80Listed|r for %s"]):format(n == 1 and ns.GetActivityName(entry.activityIDs[1])
             or (LFGBROWSE_ACTIVITY_COUNT or T["%d activities"]):format(n))
-            .. (whispers > 0 and ("   |cffffd100" .. (whispers == 1 and T["1 whisper: see the People tab"]
-                or (T["%d whispers: see the People tab"]):format(whispers)) .. "|r") or ""))
+            .. (progress and ("   " .. (whispers > 0 and "|cffffd100" or "|cff999999") .. progress .. "|r") or ""))
     else
         page.subtitle:SetText(T["Not listed"])
     end
+    -- List again: your last listing, top right, while you're not listed.
+    local again = not listed and canEdit and ns.LastListingText()
+    if again then
+        page.relist:SetText((T["List again: %s"]):format(again))
+        page.relist:SetWidth(math.min(260, math.max(140, page.relist:GetTextWidth() + 32)))
+    end
+    page.relist:SetShown(again and true or false)
 
     -- Which view: locked (not the leader), categories, or activities.
     catView:Hide()
@@ -813,6 +959,30 @@ function ns.BuildListingPage(f, p)
     page.title:SetPoint("TOPLEFT", 72, -34)
     page.subtitle = U.Text(page, "GameFontHighlight")
     page.subtitle:SetPoint("LEFT", page.title, "RIGHT", 14, -1)
+
+    page.relist = U.RedButton(page, T["List again"], 160, 24)
+    -- Beside "Not listed" (it only shows then), clear of the cog in the top-right corner.
+    page.relist:SetPoint("LEFT", page.subtitle, "RIGHT", 16, 1)
+    page.relist:SetScript("OnClick", function()
+        PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+        ns.Relist()
+    end)
+    page.relist:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText(T["List again"], 1, 1, 1)
+        local last, ids = ns.LastListing()
+        if ids then
+            for _, id in ipairs(ids) do GameTooltip:AddLine(ns.GetActivityName(id), 0.6, 1, 0.6) end
+            if last.generalPlaystyle and GetGeneralPlaystyleString then
+                local ok, text = pcall(GetGeneralPlaystyleString, last.generalPlaystyle)
+                if ok and text then GameTooltip:AddLine(text, 0.8, 0.8, 0.8) end
+            end
+        end
+        GameTooltip:AddLine(T["List yourself as you were last time, with the same playstyle and voice chat, in one click. The description is whatever is still in the game's description box (usually your last one). /seeker relist, or bind a key in Keybindings > Seeker LFG."], nil, nil, nil, true)
+        GameTooltip:Show()
+    end)
+    page.relist:SetScript("OnLeave", GameTooltip_Hide)
+    page.relist:Hide()
 
     local LEFT_W = 468
     local left = U.Inset(page)

@@ -17,6 +17,7 @@ local TOPBAR_Y = -30
 local FILTER_TOP, FILTER_H = 62, 106       -- the filter panel, when it's open
 local LISTS_TOP_OPEN = FILTER_TOP + FILTER_H + 4
 local LISTS_TOP_CLOSED = FILTER_TOP
+local SUMMARY_H = 20                       -- the filters-on line, while the panel is folded away
 local LISTS_BOTTOM = 26
 local EDGE, GAP = 5, 8
 local HEADER_H, ROW_H = 36, 56   -- the game's category bar, and three-line search entries
@@ -585,6 +586,16 @@ end
 -- List pane
 ---------------------------------------------------------------------------
 -- spec = { title, columns = { {label, x, width, justify} }, buildRow(row), populate(row, e) }
+-- Is the leader (or the player) already inside the dungeon they listed for?
+local function IsInside(e)
+    if e.isDelisted or e.outsidePick or e.lockedOut then return false end
+    if e.inDungeon then return true end
+    local zone = not e.isSolo and e.leader and e.leader.areaName
+    if not zone or zone == "" then return false end
+    local ok, status = pcall(ns.ZoneStatus, zone, ns.RelevantActivities(e))
+    return ok and status == "in"
+end
+
 local function CreatePane(parent, spec)
     local f = CreateFrame("Frame", nil, parent)
     f.offset = 0
@@ -638,6 +649,15 @@ local function CreatePane(parent, spec)
     f.empty:SetPoint("TOP", 0, -top - 40)
     f.empty:SetWidth(380)
     f.empty:SetText(spec.emptyText)
+    -- Nothing shows, but your filters are hiding some: a button to clear them.
+    f.showAll = RedButton(f, L["Clear filters"], 130, 22)
+    f.showAll:SetPoint("TOP", f.empty, "BOTTOM", 0, -12)
+    f.showAll:SetScript("OnClick", function()
+        PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+        ns.ClearFilters()
+    end)
+    Tooltip(f.showAll, L["Clear filters"], L["Turn off the XP, level, role, class and hide filters and clear the search text. Players and words you've hidden stay hidden."])
+    f.showAll:Hide()
 
     local function MakeRow(i)
         local row = CreateFrame("Button", nil, f) -- sized and placed by f:Layout
@@ -684,6 +704,14 @@ local function CreatePane(parent, spec)
 
         row.level = Text(row, "GameFontNormalLarge")
         row.level:SetJustifyH("CENTER")
+
+        -- Already inside their dungeon: a green edge down the card's left, easy to spot in a list.
+        row.inside = row:CreateTexture(nil, "ARTWORK")
+        row.inside:SetPoint("TOPLEFT", 4, -4)
+        row.inside:SetPoint("BOTTOMLEFT", 4, 2)
+        row.inside:SetWidth(2)
+        row.inside:SetColorTexture(0.35, 1, 0.35, 0.85)
+        row.inside:Hide()
 
         spec.buildRow(row)
         HookPump(row) -- the row and its buttons
@@ -792,6 +820,7 @@ local function CreatePane(parent, spec)
                 spec.populate(row, item)
                 -- Delisted, or outside your picked activities: greyed out, as the game shows them.
                 ApplyDim(row, item)
+                row.inside:SetShown(IsInside(item))
                 -- XP as a symbol too, when that's switched on.
                 local mark = XPMark(item.xpStatus)
                 if mark ~= "" then row.level:SetText((row.level:GetText() or "") .. " " .. mark) end
@@ -832,7 +861,7 @@ ActivityNameText = function(e)
             return "|cff80ff80" .. who .. L["|r  |cff999999(not listed)|r"]
         end
         local what = "|cffffffff" .. ns.GetActivityName(first) .. "|r"
-            .. (#e.activityIDs > 1 and ("|cff999999 +%d|r"):format(#e.activityIDs - 1) or "")
+            .. (#e.activityIDs > 1 and (L["|cff999999 +%d more|r"]):format(#e.activityIDs - 1) or "")
         return "|cff80ff80" .. who .. ":|r " .. what
     end
     -- Sharing activities with your listing: only those, in blue, as the game names them.
@@ -843,7 +872,7 @@ ActivityNameText = function(e)
     local first = e.xpActivity or ns.RelevantActivities(e)[1] or e.activityIDs[1]
     if not first then return "?" end
     local name = ns.GetActivityName(first)
-    if #e.activityIDs > 1 then name = name .. ("|cff999999 +%d|r"):format(#e.activityIDs - 1) end
+    if #e.activityIDs > 1 then name = name .. (L["|cff999999 +%d more|r"]):format(#e.activityIDs - 1) end
     return name
 end
 
@@ -923,10 +952,12 @@ local function DungeonIcon(activityID, size, isRaid)
 end
 
 -- Zones away from the dungeon's entrance, coloured from green (its zone) through yellow to
--- orange (four or more), with how many: "Desolace (same zone)", "Tanaris (2 zones away)".
+-- orange (four or more), with how many: "Desolace" (in green), "Tanaris (2 zones away)".
 local HOP_COLORS = { [0] = "|cff55ff55", "|cffb4ff55", "|cffffd100", "|cffff9933" }
 local function HopColor(hops) return HOP_COLORS[min(hops, 3)] or HOP_COLORS[3] end
 local function HopsText(zone, hops)
+    -- In the dungeon's own zone, the green says it: no "(same zone)" on every card in a city.
+    if hops == 0 then return HOP_COLORS[0] .. zone .. "|r" end
     local n = hops == 0 and L["same zone"] or hops == 1 and L["1 zone away"] or (L["%d zones away"]):format(hops)
     if hops >= 4 then return "|cffff6a33" .. zone .. " (" .. n .. ")|r" end
     return HopColor(hops) .. zone .. " (" .. n .. ")|r"
@@ -956,6 +987,13 @@ local function WhereText(e)
     end
     if e.hops and ns.db.zoneHops ~= false then return HopsText(zone, e.hops) end
     return "|cffd0d0d0" .. zone .. "|r"
+end
+
+-- How long ago it was listed, for the corner: "4m", or "45m old" (dimmed) once it's old.
+local function AgeText(e)
+    local age = e.age or 0
+    if age >= (ns.OLD_AFTER or 1200) then return "|cffb07a50" .. (L["%s old"]):format(FormatAge(age)) .. "|r" end
+    return FormatAge(age)
 end
 
 local function ListingTitle(e)
@@ -1060,11 +1098,15 @@ local function PopulateGroup(row, e)
     row.name:SetTextColor(ClassColor(leader.classFilename))
     SetCardLines(row, e)
     row.level:SetText(e.maxLevel and tostring(e.maxLevel) or "?")
-    if e.maxPlayers > 5 or e.numMembers > 5 then
-        row.corner:SetText(e.isSelf and L["listed"] or FormatAge(e.age)) -- the size is already in the role counts
+    DrawParty(row, e)
+    -- The corner: how long ago it was listed, with its size only when the card shows no seats or
+    -- role counts for it (a class list, a note, or nothing).
+    local sized = row.raid:IsShown() or row.slots[1]:IsShown()
+    local when = e.isSelf and (e.listed and L["listed"] or L["not listed"]) or AgeText(e)
+    if sized then
+        row.corner:SetText(when)
     else
-        row.corner:SetText(e.isSelf and ("%d/%d  ·  %s"):format(e.numMembers, e.maxPlayers, e.listed and L["listed"] or L["not listed"])
-            or ("%d/%d  ·  %s"):format(e.numMembers, e.maxPlayers, FormatAge(e.age)))
+        row.corner:SetText(("%d/%d  ·  %s"):format(e.numMembers, e.maxPlayers, when))
     end
     if e.isSelf then
         -- Your party: the leader can list it or edit its listing from here.
@@ -1082,7 +1124,6 @@ local function PopulateGroup(row, e)
     if e.fromChat then row.corner:SetText("|cff8cc8ff" .. L["chat"] .. "|r  ·  " .. FormatAge(e.age)) end
     row.canLocate = #ns.UnknownMembers(e) > 0 -- the map button, when there's someone to find
     row:UpdateActions()
-    DrawParty(row, e)
 
     -- The name at its natural width, never running into whatever the party display uses on the
     -- right: seats, a role count line (which can be wider), or nothing.
@@ -1187,6 +1228,8 @@ local function BuildPlayerRow(row)
         GameTooltip:AddLine(L["Invite them to your party, and whisper them your invite message if you've set one (cog menu > Messages)."], nil, nil, nil, true)
         local blocker = not (row.item and row.item.isSelf) and ns.InviteBlocker()
         if blocker then GameTooltip:AddLine(blocker, 1, 0.3, 0.3, true) end
+        local warn = row.item and not row.item.isSelf and ns.InviteXPWarning(row.item)
+        if warn then GameTooltip:AddLine(warn, 1, 0.6, 0.2, true) end
         GameTooltip:Show()
     end)
     row.invite:HookScript("OnLeave", GameTooltip_Hide)
@@ -1215,7 +1258,7 @@ local function PopulatePlayer(row, e)
     end
     SetCardLines(row, e)
     row.level:SetText(p.level and tostring(p.level) or "?")
-    row.corner:SetText(e.isSelf and L["listed"] or FormatAge(e.age))
+    row.corner:SetText(e.isSelf and L["listed"] or AgeText(e))
     if e.isSelf then
         -- You, listed alone: edit your listing from here.
         row.canAct = true
@@ -1697,6 +1740,10 @@ function ns.RefreshFilterPanel()
         if ok then
             if b.kind == "check" then
                 b.widget:SetChecked(v and true or false)
+            elseif b.kind == "text" then
+                -- The search box: cleared even while you're typing in it (Clear filters).
+                local t = v and tostring(v) or ""
+                if strtrim(b.widget:GetText() or "") ~= t then b.widget:SetText(t) end
             elseif not b.widget:HasFocus() then
                 b.widget:SetText(v and tostring(v) or "")
             end
@@ -1715,6 +1762,7 @@ ns.UI = {
     Inset = Inset, HeaderBar = HeaderBar, RedButton = RedButton, Check = Check, NumberBox = NumberBox,
     Dropdown = Dropdown, Radio = Radio, Chip = Chip, UpdateToggles = UpdateToggles, IconButton = IconButton,
     ApplyRole = ApplyRole, RoleMarkup = RoleMarkup, AnchorBesideWindow = AnchorBesideWindow, MakeTooltipSolid = MakeTooltipSolid,
+    HopsText = HopsText, DungeonIcon = DungeonIcon, FormatAge = FormatAge,
     ROLE_KEYS = ROLE_KEYS, ROLE_NAMES = ROLE_NAMES, TOPBAR_Y = TOPBAR_Y, FILTER_TOP = FILTER_TOP,
     HEADER_H = HEADER_H, SCROLL_W = SCROLL_W, FRAME_W = FRAME_W, FRAME_H = FRAME_H, WHITE = WHITE,
 }
@@ -1729,41 +1777,78 @@ function ns.Render()
     ns.UpdateListedState()
     if not frame.pages.browse:IsShown() then return end
     ns.UpdateFiltersButton()
-    local groups, players, totalG, totalP = ns.GetFiltered()
+    local groups, players, totalG, totalP, hiddenG, hiddenP = ns.GetFiltered()
     frame.groups:SetData(groups, totalG)
     frame.players:SetData(players, totalP)
     if frame.LayoutPanes then frame.LayoutPanes(#groups, #players) end
     if frame.UpdateLegend then frame.UpdateLegend() end
-    frame.groups.empty:SetText(ns.searching and (SEARCHING or L["Searching..."])
-        or ns.searchFailed and (LFG_LIST_SEARCH_FAILED or L["Search failed."])
-        or L["No groups match. Search, or loosen the filters."])
-    frame.players.empty:SetText(ns.searching and (SEARCHING or L["Searching..."])
-        or ns.searchFailed and (LFG_LIST_SEARCH_FAILED or L["Search failed."])
-        or L["No players match. Search, or loosen the filters."])
+    -- An empty list says why: searching, failed, or how many your filters hide (with Clear filters).
+    local function Empty(pane, hidden, none, some)
+        local busy = ns.searching and (SEARCHING or L["Searching..."])
+            or ns.searchFailed and (LFG_LIST_SEARCH_FAILED or L["Search failed."])
+        local canClear = not busy and (hidden or 0) > 0
+        pane.empty:SetText(busy or canClear and some:format(hidden) or none)
+        pane.showAll:SetShown(canClear and #(pane.data or {}) == 0)
+    end
+    -- Invite to fill, when there are players for your open seats.
+    local picks = ns.FillPicks and ns.FillPicks(players) or {}
+    frame.fillBtn.picks = picks
+    if #picks > 0 then
+        frame.fillBtn:SetText((L["Invite %d to fill"]):format(#picks))
+        frame.fillBtn:SetWidth(frame.fillBtn:GetTextWidth() + 24)
+    end
+    frame.fillBtn:SetShown(#picks > 0)
+    Empty(frame.groups, hiddenG, L["No groups match. Search, or loosen the filters."],
+        L["No groups match your filters, which hide %d."])
+    Empty(frame.players, hiddenP, L["No players match. Search, or loosen the filters."],
+        L["No players match your filters, which hide %d."])
     frame.searchBtn:SetEnabled(not ns.searching)
 
     ns.SetStatusLine(frame.status, ns.StatusParts(#groups, #players))
 end
 
--- "Filters (3)": how many filters are on while the panel is folded away.
-function ns.UpdateFiltersButton()
-    if not (frame and frame.filtersBtn) then return end
+-- The filters that are on, in a few words each: "Full XP", "Level 20-30", "Needs a Healer".
+local function RoleList(set)
+    local names = {}
+    for _, key in ipairs(ROLE_KEYS) do if set[key] then names[#names + 1] = ROLE_NAMES[key] end end
+    return table.concat(names, "/")
+end
+function ns.FilterSummary()
     local F = ns.db.filters
-    local n = 0
-    if F.xpMode ~= "off" then n = n + 1 end
-    if F.levelMin or F.levelMax then n = n + 1 end
-    if ns.AnyOn(F.groupNeeds) then n = n + 1 end
-    if ns.AnyOn(F.playerRoles) then n = n + 1 end
-    if next(F.classes) then n = n + 1 end
-    if F.hideFull then n = n + 1 end
-    if F.hideFar then n = n + 1 end
-    if F.hideUnknown then n = n + 1 end
-    if #ns.HiddenWords() > 0 then n = n + 1 end
-    if next(F.ignoredLeaders) then n = n + 1 end
-    frame.filtersBtn.text:SetText(n > 0 and (L["Filters (%d)"]):format(n) or L["Filters"])
+    local parts = {}
+    local function Add(text) parts[#parts + 1] = text end
+    if F.xpMode == "strict" then Add(L["Full XP"]) elseif F.xpMode == "lenient" then Add(L["Any XP"]) end
+    if F.levelMin and F.levelMax then Add((L["Level %d-%d"]):format(F.levelMin, F.levelMax))
+    elseif F.levelMin then Add((L["Level %d+"]):format(F.levelMin))
+    elseif F.levelMax then Add((L["Level up to %d"]):format(F.levelMax)) end
+    if ns.AnyOn(F.groupNeeds) then Add((L["Groups needing %s"]):format(RoleList(F.groupNeeds))) end
+    if ns.AnyOn(F.playerRoles) then Add((L["Players who can %s"]):format(RoleList(F.playerRoles))) end
+    local classes = {}
+    for _, cls in ipairs(CLASSES) do if F.classes[cls] then classes[#classes + 1] = cls end end
+    if #classes == 1 then Add(Hex(ClassColor(classes[1])) .. ClassName(classes[1]) .. "|r")
+    elseif #classes > 1 then Add((L["%d classes"]):format(#classes)) end
+    if F.hideFull then Add(L["Hide full"]) end
+    if F.hideFar then Add(L["Hide far away"]) end
+    if F.hideUnknown then Add(L["Hide unknown levels"]) end
+    if F.hideOld then Add(L["Hide old listings"]) end
+    if F.text and F.text ~= "" then Add("\"" .. F.text .. "\"") end
+    local words = #ns.HiddenWords()
+    if words > 0 then Add((words == 1 and L["%d hidden word"] or L["%d hidden words"]):format(words)) end
+    local hidden = 0
+    for _ in pairs(F.ignoredLeaders) do hidden = hidden + 1 end
+    if hidden > 0 then Add((hidden == 1 and L["%d hidden player"] or L["%d hidden players"]):format(hidden)) end
+    return parts
 end
 
--- The bottom line: when you last searched and what's shown; for one dungeon, what it means for
+-- "Filters (3)": how many filters are on; folded away, the line under the top bar names them.
+function ns.UpdateFiltersButton()
+    if not (frame and frame.filtersBtn) then return end
+    local n = #ns.FilterSummary()
+    frame.filtersBtn.text:SetText(n > 0 and (L["Filters (%d)"]):format(n) or L["Filters"])
+    if frame.UpdateFilterSummary then frame.UpdateFilterSummary() end
+end
+
+-- The bottom line: when you last searched (each list's heading counts what's shown); for one dungeon, what it means for
 -- your XP; and your Search again key, if you've bound one.
 -- The bottom line's parts, in order, each with how much it matters (1 = always shown; higher
 -- numbers are dropped first when the line doesn't fit, and the tooltip always has them all).
@@ -1781,8 +1866,6 @@ function ns.StatusParts(numGroups, numPlayers)
     else
         Add(L["Not searched yet"], 1)
     end
-    Add((L["%d %s, %d %s"]):format(numGroups, numGroups == 1 and L["group"] or L["groups"],
-        numPlayers, numPlayers == 1 and L["player"] or L["players"]), 1)
     if IsInGroup() then
         local n = GetNumGroupMembers()
         Add((L["%s of %d%s"]):format((IsInRaid and IsInRaid()) and L["Raid"] or L["Party"], n,
@@ -2254,6 +2337,10 @@ function ns.UpdateListedState()
     if frame.delistBtn then frame.delistBtn:SetShown(listed and ns.CanEditListing()) end
     -- Not listed: a way to the List yourself page from Browse, in the Delist button's place.
     if frame.listBtn then frame.listBtn:SetShown(not listed) end
+    -- List again beside it, when there's a last listing to repeat.
+    if frame.relistBtn then
+        frame.relistBtn:SetShown(not listed and ns.CanEditListing() and ns.LastListingText and ns.LastListingText() and true or false)
+    end
     if ns.RefreshListingPage and frame.pages.listing and frame.pages.listing:IsShown() then ns.RefreshListingPage() end
 end
 
@@ -2329,10 +2416,10 @@ local function BuildFrame()
     browse:SetAllPoints()
     f.pages.browse = browse
 
-    -- Cog (all pages): options, like OneCast's.
+    -- Cog (all pages): options, like OneCast's, in the window's top-right corner on every tab.
     local cog = CreateFrame("Button", nil, f)
     cog:SetSize(24, 24)
-    cog:SetPoint("TOPRIGHT", -194, TOPBAR_Y)
+    cog:SetPoint("TOPRIGHT", -16, TOPBAR_Y)
     cog:SetFrameLevel(f:GetFrameLevel() + 10)
     local cogIcon = cog:CreateTexture(nil, "ARTWORK")
     cogIcon:SetAllPoints()
@@ -2378,7 +2465,7 @@ local function BuildFrame()
 
     -- Activities: sorted into what they'd give you in XP, lowest level first in each, with the level
     -- range in its own right-hand column. Several can be ticked; none ticked means all of them.
-    f.actDD = Dropdown(browse, 200, function(root)
+    f.actDD = Dropdown(browse, 236, function(root)
         if db.searchSelf or not db.categoryID then
             root:CreateTitle(db.searchSelf and L["Searching your listing's activities"] or L["Pick a category first"])
             return
@@ -2391,6 +2478,13 @@ local function BuildFrame()
         end
 
         local sections = ns.ActivitySections(db.categoryID)
+
+        -- What the numbers after a dungeon are, when any are known.
+        local anyCounts = false
+        for _, id in ipairs(ns.GetFilteredActivities(db.categoryID) or {}) do
+            if ns.ActivityCount(id) then anyCounts = true break end
+        end
+        if anyCounts then root:CreateTitle(L["|cff66bbffgroups|r / players listed at your last search"]) end
 
         -- Quick picks
         root:CreateButton(L["All activities"], function()
@@ -2414,6 +2508,11 @@ local function BuildFrame()
             local sec = secByKey[ns.ActivityXPClass(id)] or secByKey.other
             local name = (indent or "") .. ns.GetActivityName(id)
             if sec.key == "none" then name = "|cff8a8a8a" .. name .. "|r" end
+            -- Full XP for you since your last level.
+            if ns.newlyFull and ns.newlyFull[id] then name = name .. " |cff55ff55" .. L["new"] .. "|r" end
+            -- Listed for it at the last search that covered it: groups / players.
+            local g, p = ns.ActivityCount(id)
+            if g and g + p > 0 then name = name .. ("  |cff66bbff%d|r|cff808080/|r|cffd0d0d0%d|r"):format(g, p) end
             local lo, hi = ns.GetActivityRange(id)
             local range = lo and (lo == hi and tostring(lo) or ("%d-%d"):format(lo, hi)) or ""
             local box = menu:CreateCheckbox(name, IsOn, ToggleActivity, id)
@@ -2527,7 +2626,7 @@ local function BuildFrame()
     f.delistBtn:Hide()
 
     -- List yourself, in the same place while you're not listed: the eye side tab is easy to miss.
-    f.listBtn = RedButton(browse, LFG_LIST_TAB_1 or L["List yourself"], 110, 24)
+    f.listBtn = RedButton(browse, LFG_LIST_TAB_1 or L["List yourself"], 100, 24)
     f.listBtn:SetPoint("LEFT", f.searchBtn, "RIGHT", 6, 0)
     f.listBtn:SetScript("OnClick", function()
         PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
@@ -2536,12 +2635,51 @@ local function BuildFrame()
     end)
     Tooltip(f.listBtn, LFG_LIST_TAB_1 or L["List yourself"], L["List yourself or your group, starting with the category and activities you're browsing. (The eye tab on the right opens it too, as you left it.)"])
 
-    local find = TryCreate("EditBox", "SeekerLFGFindBox", browse, "SearchBoxTemplate")
-        or CreateFrame("EditBox", "SeekerLFGFindBox", browse, "InputBoxTemplate")
-    find:SetSize(170, 24)
+    -- List again beside it: your last listing in one click (Listing.lua remembers it).
+    local again = RedButton(browse, L["List again"], 76, 24)
+    again:SetPoint("LEFT", f.listBtn, "RIGHT", 4, 0)
+    again:SetScript("OnClick", function()
+        PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+        ns.Relist()
+    end)
+    again:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText((L["List again: %s"]):format(ns.LastListingText() or "?"), 1, 1, 1)
+        local last = ns.LastListing()
+        if last and last.generalPlaystyle and GetGeneralPlaystyleString then
+            local ok, text = pcall(GetGeneralPlaystyleString, last.generalPlaystyle)
+            if ok and text then GameTooltip:AddLine(text, 0.8, 0.8, 0.8) end
+        end
+        GameTooltip:AddLine(L["List yourself as you were last time, with the same playstyle and voice chat, in one click."], nil, nil, nil, true)
+        GameTooltip:Show()
+    end)
+    again:SetScript("OnLeave", GameTooltip_Hide)
+    again:Hide()
+    f.relistBtn = again
+
+    -- Filter panel: folds away to give the lists the window's height, as the game's finder has
+    -- no filter panel at all. The Filters button shows how many filters are on.
+    local panel = Inset(browse)
+    panel:SetPoint("TOPLEFT", 4, -FILTER_TOP)
+    panel:SetPoint("TOPRIGHT", -6, -FILTER_TOP)
+    panel:SetHeight(FILTER_H)
+    BuildFilters(f, panel)
+    f.filterPanel = panel
+
+    -- Search the results by text: in the filter panel (right of Count my level), so the top bar
+    -- has room for the dropdowns and buttons.
+    local find = TryCreate("EditBox", "SeekerLFGFindBox", panel, "SearchBoxTemplate")
+        or CreateFrame("EditBox", "SeekerLFGFindBox", panel, "InputBoxTemplate")
+    find:SetSize(150, 24)
     find:SetAutoFocus(false)
-    find:SetPoint("TOPRIGHT", -16, TOPBAR_Y - 2)
+    find:SetPoint("TOPRIGHT", -14, -42)
     find:SetText(db.filters.text or "")
+    -- Cleared with the other filters (Clear filters), as the panel's controls are.
+    boundControls[#boundControls + 1] = { kind = "text", widget = find, get = function() return db.filters.text end }
+    local old = Check(panel, L["Hide old listings"], function() return db.filters.hideOld end,
+        function(v) db.filters.hideOld = v; ns.Render() end, L["Hide old listings"],
+        (L["Hide listings up for %d minutes or more: their players have often moved on or logged off. Cards mark them \"old\"."]):format(math.floor((ns.OLD_AFTER or 1200) / 60)))
+    old:SetPoint("TOPLEFT", find, "BOTTOMLEFT", -8, -4)
     find:HookScript("OnTextChanged", function(self)
         local t = strtrim(self:GetText() or "")
         if t ~= db.filters.text then
@@ -2557,33 +2695,77 @@ local function BuildFrame()
     end
     Tooltip(find, SEARCH or L["Search"], L["Filter the lists by name, class, zone or dungeon."])
 
-    -- Filter panel: folds away to give the lists the window's height, as the game's finder has
-    -- no filter panel at all. The Filters button shows how many filters are on.
-    local panel = Inset(browse)
-    panel:SetPoint("TOPLEFT", 4, -FILTER_TOP)
-    panel:SetPoint("TOPRIGHT", -6, -FILTER_TOP)
-    panel:SetHeight(FILTER_H)
-    BuildFilters(f, panel)
-    f.filterPanel = panel
+    -- Folded away, the filters that are on still show, on a line under the top bar: click it for
+    -- the panel, or Clear to turn them off.
+    local summary = CreateFrame("Button", nil, browse)
+    summary:SetPoint("TOPLEFT", 8, -FILTER_TOP)
+    summary:SetPoint("TOPRIGHT", -10, -FILTER_TOP)
+    summary:SetHeight(SUMMARY_H)
+    summary.clear = RedButton(summary, L["Clear"], 60, 18, true)
+    summary.clear:SetPoint("RIGHT", 0, 0)
+    summary.clear:SetScript("OnClick", function()
+        PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+        ns.ClearFilters()
+    end)
+    Tooltip(summary.clear, L["Clear filters"], L["Turn off the XP, level, role, class and hide filters and clear the search text. Players and words you've hidden stay hidden."])
+    summary.text = Text(summary, "GameFontHighlightSmall")
+    summary.text:SetPoint("LEFT", 6, 0)
+    summary.text:SetPoint("RIGHT", summary.clear, "LEFT", -10, 0)
+    summary.text:SetJustifyH("LEFT")
+    summary.text:SetWordWrap(false)
+    summary:SetScript("OnClick", function()
+        PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+        db.filtersOpen = true
+        ns.LayoutBrowse()
+    end)
+    summary:SetScript("OnEnter", function(self)
+        summary.text:SetTextColor(1, 1, 1)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText(L["Filters on"], 1, 1, 1)
+        for _, part in ipairs(ns.FilterSummary()) do GameTooltip:AddLine(part, 0.9, 0.9, 0.9) end
+        GameTooltip:AddLine(L["Click to show the filters."], 0.6, 0.6, 0.6)
+        GameTooltip:Show()
+    end)
+    summary:SetScript("OnLeave", function()
+        summary.text:SetTextColor(0.8, 0.8, 0.8)
+        GameTooltip_Hide()
+    end)
+    summary.text:SetTextColor(0.8, 0.8, 0.8)
+    summary:Hide()
 
     local lists = Inset(browse)
     f.lists = lists
-    f.filtersBtn = Chip(browse, 96, 26, L["Filters"], nil, function() return db.filtersOpen end, function()
+    f.filtersBtn = Chip(browse, 88, 26, L["Filters"], nil, function() return db.filtersOpen end, function()
         db.filtersOpen = not db.filtersOpen
         ns.LayoutBrowse()
     end, L["Filters"], L["Show or hide the filters: XP, level, roles, class and distance. They stay on while hidden."])
     f.filtersBtn:SetPoint("RIGHT", cog, "LEFT", -6, 0)
+    -- The summary line (shown only while the panel is folded away and a filter is on), and the
+    -- lists below whichever of the two shows.
+    function f.UpdateFilterSummary()
+        local parts = (not db.filtersOpen) and ns.FilterSummary() or {}
+        local show = #parts > 0
+        if show then
+            summary.text:SetText("|cffffd100" .. L["Filters on:"] .. "|r  " .. table.concat(parts, "  ·  "))
+        end
+        summary:SetShown(show)
+        local top = db.filtersOpen and LISTS_TOP_OPEN or show and (LISTS_TOP_CLOSED + SUMMARY_H + 2) or LISTS_TOP_CLOSED
+        if lists.top ~= top then
+            lists.top = top
+            lists:ClearAllPoints()
+            lists:SetPoint("TOPLEFT", 4, -top)
+            lists:SetPoint("BOTTOMRIGHT", -6, LISTS_BOTTOM)
+            -- The lists' new height is known on the next frame: redraw them then.
+            C_Timer.After(0, function()
+                if f.groups then f.groups:Refresh() end
+                if f.players then f.players:Refresh() end
+            end)
+        end
+    end
     ns.LayoutBrowse = function()
         panel:SetShown(db.filtersOpen and true or false)
-        lists:ClearAllPoints()
-        lists:SetPoint("TOPLEFT", 4, -(db.filtersOpen and LISTS_TOP_OPEN or LISTS_TOP_CLOSED))
-        lists:SetPoint("BOTTOMRIGHT", -6, LISTS_BOTTOM)
+        f.UpdateFilterSummary()
         ns.UpdateFiltersButton()
-        -- The lists' new height is known on the next frame: redraw them then.
-        C_Timer.After(0, function()
-            if f.groups then f.groups:Refresh() end
-            if f.players then f.players:Refresh() end
-        end)
     end
     -- Players usually outnumber groups and carry more text (dungeon, zone, roles): 45/55.
     local panesW = FRAME_W - 10 - 2 * EDGE - GAP
@@ -2609,6 +2791,24 @@ local function BuildFrame()
     f.players:SetPoint("TOPRIGHT", -EDGE, -EDGE)
     f.players:SetPoint("BOTTOMRIGHT", -EDGE, EDGE)
     f.players:SetWidth(playersW)
+
+    -- Invite to fill: the players at the top of the list who'd fill your open seats, in one go
+    -- (after a confirmation listing them).
+    f.fillBtn = RedButton(f.players.header, "", 130, 20, true)
+    f.fillBtn:SetPoint("RIGHT", -10, -3)
+    f.fillBtn:SetScript("OnClick", function(self)
+        PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+        ns.ConfirmFill(self.picks)
+    end)
+    f.fillBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(L["Invite to fill"], 1, 1, 1)
+        GameTooltip:AddLine(L["Invites the players at the top of this list who'd fill your open seats (scarce roles first, full XP, not already asked), each with your invite message. You're asked first."], nil, nil, nil, true)
+        for _, p in ipairs(self.picks or {}) do GameTooltip:AddLine(ns.FillPickText(p), 0.6, 1, 0.6) end
+        GameTooltip:Show()
+    end)
+    f.fillBtn:SetScript("OnLeave", GameTooltip_Hide)
+    f.fillBtn:Hide()
 
     -- When one list is empty and the other isn't, the empty one shrinks to a narrow column (its
     -- "nothing here" message) and the other takes the room: no half-empty window.
@@ -3020,6 +3220,7 @@ ev:SetScript("OnEvent", function(_, event, arg1, arg2)
     elseif event == "LFG_LIST_SEARCH_RESULTS_RECEIVED" then
         -- Seeker's own search if one is waiting for its answer, else one the game made.
         local key = ns.searching and ns.lastSearchKey or "other"
+        if ns.searching then pcall(ns.RecordActivityCounts, ns.lastSearchActs) end
         ns.searching, ns.searchFailed = false, false
         ns.lastResults = GetTime()
         ns.CheckNewMatches(key)
@@ -3094,6 +3295,8 @@ local COMMANDS = {
     { "ignored", L["list the players you've hidden"] },
     { "hidewords <a, b>", L["hide listings whose title or note has any of these words (empty clears)"] },
     { "fill", L["leaders: show the players who'd fill your group's missing roles"] },
+    { "relist", L["list yourself again as you were last time"] },
+    { "ready", L["where your party is, for its dungeon"] },
     { "whispers", L["the whispers you've had while listed (People tab)"] },
     { "grouped", L["the players you've grouped with (People tab)"] },
     { "setup [name]", L["switch to a saved filter setup (no name lists them)"] },
@@ -3188,6 +3391,10 @@ SlashCmdList.SEEKERLFG = function(raw)
         ns.ShowPeople("whispers")
     elseif msg == "grouped" then
         ns.ShowPeople("grouped")
+    elseif msg == "relist" then
+        ns.Relist()
+    elseif msg == "ready" then
+        ns.ShowReady()
     elseif msg:match("^selftest") or msg:match("^test") then
         ns.SelfTest(msg:match("all") and "all" or nil)
     elseif msg == "settings" or msg == "options" then
@@ -3222,6 +3429,11 @@ BINDING_NAME_SEEKERLFG_SEARCH = L["Search again (announces new matches)"]
 function SeekerLFG_BindingToggle()
     ns.Toggle()
     if ns.IsShown() then ns.OnInput(true) end -- the key press can refresh stale results
+end
+
+BINDING_NAME_SEEKERLFG_RELIST = L["List again (as last time)"]
+function SeekerLFG_BindingRelist()
+    ns.Relist()
 end
 
 function SeekerLFG_BindingSearch()

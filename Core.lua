@@ -27,6 +27,9 @@ local defaults = {
     compactCards = false,  -- Browse's cards on two lines instead of three, so more fit
     zoneHops = true,       -- after where someone is: how many zones from their dungeon, coloured
     whisperInbox = true,   -- collect whispers you get while listed on the People tab
+    levelUpAlert = true,   -- on levelling up, say which dungeons now give (or no longer give) full XP
+    readyCheck = false,    -- when your party fills, show who's where for its dungeon (off unless switched on)
+    runs = {},             -- your dungeon runs, newest first (People.lua)
     presets = {},          -- name -> saved filter setup (Setups.lua)
     chat = {               -- groups and players looking in chat (Chat.lua)
         enabled = true,
@@ -54,6 +57,7 @@ local defaults = {
         hideFull = false,
         hideUnknown = false,
         hideFar = false,     -- hide solo players standing on another continent from their dungeon
+        hideOld = false,     -- hide listings up for longer than ns.OLD_AFTER (they've often gone)
         ignoredLeaders = {}, -- lowercased name -> name as shown: never show their listings
         hideIgnored = true,  -- also hide leaders on the game's own ignore list
         hideWords = "",      -- comma-separated: hide listings whose title or note has any of these
@@ -806,6 +810,36 @@ function ns.SearchKey(cat, acts)
     return tostring(cat) .. ":" .. table.concat(ids, ",")
 end
 
+-- Listings per activity, from the last search that covered it (a search covers only the activities
+-- it asks for): activityID -> { groups, players, when }. The activity menu shows them.
+local activityCounts = {}
+local COUNTS_TTL = 10 * 60
+
+function ns.RecordActivityCounts(acts)
+    if type(acts) ~= "table" then return end
+    local groups, players = ns.Collect()
+    local now = GetTime()
+    local tally = {}
+    for _, id in ipairs(acts) do tally[id] = { 0, 0, now } end
+    for i, list in ipairs({ groups, players }) do
+        for _, e in ipairs(list) do
+            if not e.isSelf and not e.isDelisted then
+                for _, id in ipairs(e.activityIDs or {}) do
+                    if tally[id] then tally[id][i] = tally[id][i] + 1 end
+                end
+            end
+        end
+    end
+    for id, t in pairs(tally) do activityCounts[id] = t end
+end
+
+-- Groups and players listed for an activity at the last search that covered it (in the last ten
+-- minutes), or nil.
+function ns.ActivityCount(id)
+    local t = activityCounts[id]
+    if t and GetTime() - t[3] < COUNTS_TTL then return t[1], t[2] end
+end
+
 function ns.DoSearch()
     if not LFG.Search then
         ns.Print(L["Searching isn't available on this client."])
@@ -824,6 +858,7 @@ function ns.DoSearch()
     end
     ns.searching, ns.searchFailed = true, false
     ns.lastSearchKey = ns.SearchKey(cat, acts)
+    ns.lastSearchActs = acts
     local started = GetTime()
     ns.searchStarted = started
     -- If no answer comes (throttled or blocked), don't leave Search greyed out.
@@ -990,6 +1025,93 @@ function ns.EvaluateXP(e)
             end
         end
     end
+end
+
+-- What a player this level would get in XP from this activity.
+local function XPAt(level, id)
+    local lo, hi = ns.GetActivityRange(id)
+    if not lo then return "unknown" end
+    if level <= lo + ns.XP_GAP then return "safe" end
+    if level <= hi + ns.XP_GAP then return "partial" end
+    return "none"
+end
+
+-- Before you invite a listed player: would they cost your party XP? Judged for your listing's
+-- dungeons (or theirs, when you're not listed): "Bob (47) would mean no XP from Deadmines mobs
+-- for your party.", or nil when they wouldn't.
+function ns.InviteXPWarning(e)
+    local p = e and e.leader
+    local their = p and p.level or (e and e.maxLevel)
+    local mine = ns.MyXPLevel()
+    if not their or their <= mine then return nil end
+    local listing = ns.HasListing() and ns.GetListing()
+    local acts = listing and listing.activityIDs and #listing.activityIDs > 0 and listing.activityIDs
+        or (e.activityIDs and #e.activityIDs > 0 and RelevantActivities(e)) or {}
+    -- The activity your party does best at now, and what it would be with them.
+    local bestID, best = nil, "unknown"
+    for _, id in ipairs(acts) do
+        local st = XPAt(mine, id)
+        if XP_RANK[st] > XP_RANK[best] then bestID, best = id, st end
+    end
+    if not bestID then return nil end
+    local after = XPAt(their, bestID)
+    if XP_RANK[after] >= XP_RANK[best] then return nil end
+    local name = ns.ShortName and ns.ShortName(e.leaderName or (p and p.name)) or e.leaderName or "?"
+    local who = IsInGroup() and L["your party"] or L["you"]
+    local where = ns.GetActivityName(bestID)
+    if after == "none" then
+        return (L["%s (%d) would mean no kill XP in %s for %s."]):format(name, their, where, who)
+    end
+    return (L["%s (%d) would mean XP from only the tougher mobs in %s for %s."]):format(name, their, where, who)
+end
+
+---------------------------------------------------------------------------
+-- Level up: dungeons that now give you full XP, and ones that no longer do
+---------------------------------------------------------------------------
+ns.newlyFull = {} -- activityID -> true, marked "new" in the activity menu until your next level
+
+local function DungeonCategory()
+    local cats = ns.GetCategories()
+    for _, c in ipairs(cats) do
+        if c.name:lower():find("dungeon") then return c.id end
+    end
+    return ns.db.categoryID or (cats[1] and cats[1].id)
+end
+
+function ns.OnLevelUp(level)
+    if not (ns.db and ns.db.levelUpAlert ~= false and type(level) == "number" and level > 1) then return end
+    local cat = DungeonCategory()
+    if not cat then return end
+    wipe(ns.newlyFull)
+    local gained, lost = {}, {}
+    for _, id in ipairs(ns.GetFilteredActivities(cat) or {}) do
+        local now, before = XPAt(level, id) == "safe", XPAt(level - 1, id) == "safe"
+        local lo = ns.GetActivityRange(id)
+        -- Full XP needs you at least at the dungeon's level, too (below it, it's "above you").
+        now = now and lo and level >= lo
+        before = before and lo and level - 1 >= lo
+        if now and not before then
+            gained[#gained + 1] = ns.GetActivityName(id)
+            ns.newlyFull[id] = true
+        elseif before and not now then
+            lost[#lost + 1] = ns.GetActivityName(id)
+        end
+    end
+    if #gained > 0 then
+        ns.Print((L["Level %d: full XP for you now in |cff55ff55%s|r."]):format(level, table.concat(gained, ", ")))
+    end
+    if #lost > 0 then
+        ns.Print((L["|cff999999No longer full XP for you: %s.|r"]):format(table.concat(lost, ", ")))
+    end
+end
+
+do
+    local ev = CreateFrame("Frame")
+    ev:RegisterEvent("PLAYER_LEVEL_UP")
+    -- The game's activity lists catch up with your new level a moment later.
+    ev:SetScript("OnEvent", function(_, _, level)
+        C_Timer.After(2, function() pcall(ns.OnLevelUp, level) end)
+    end)
 end
 
 ---------------------------------------------------------------------------
@@ -1168,6 +1290,9 @@ function ns.Remaining(e, role)
     return math.max(0, e.maxPlayers - 2 - e.dps)
 end
 
+-- Listed this long ago, a listing is marked old: its player has often moved on or logged off.
+ns.OLD_AFTER = 20 * 60
+
 local function Passes(e, f)
     if e.isSelf then
         ns.EvaluateXP(e)
@@ -1191,6 +1316,7 @@ local function Passes(e, f)
     end
 
     if f.text and f.text ~= "" and not MatchesText(e, SafeLower(f.text)) then return false end
+    if f.hideOld and (e.age or 0) >= ns.OLD_AFTER then return false end
 
     if e.maxLevel then
         if f.levelMin and e.minLevel and e.minLevel < f.levelMin then return false end
@@ -1246,6 +1372,32 @@ end
 function ns.AnyOn(t)
     for _, v in pairs(t) do if v then return true end end
     return false
+end
+
+-- Clear filters: everything in the filter panel and the search text goes off. Not your hidden
+-- players or words, nor the activities you picked.
+local function ResetFilters(t)
+    t.xpMode, t.levelMin, t.levelMax, t.text = "off", nil, nil, ""
+    t.hideFull, t.hideFar, t.hideUnknown, t.hideOld = false, false, false, false
+    for _, key in ipairs({ "tank", "healer", "dps" }) do
+        t.playerRoles[key] = false
+        t.groupNeeds[key] = false
+    end
+    for k in pairs(t.classes) do t.classes[k] = nil end
+end
+
+-- A copy of the filters as Clear filters would leave them.
+local function ClearedFilters(f)
+    local c = {}
+    for k, v in pairs(f) do c[k] = v end
+    c.playerRoles, c.groupNeeds, c.classes = {}, {}, {}
+    ResetFilters(c)
+    return c
+end
+
+function ns.ClearFilters()
+    ResetFilters(ns.db.filters)
+    if ns.RefreshFilterPanel then ns.RefreshFilterPanel() end
 end
 
 -- How the lists can be sorted. Whatever the choice, your own listing comes first, then listings
@@ -1476,6 +1628,33 @@ function ns.MyGroupNeeds()
     return { tank = t == 0, healer = h == 0, dps = d < 3 }, unassigned
 end
 
+-- Open seats in your party by role, as Fill my group fills them ({ tank, healer, dps }: a party is
+-- a tank, a healer and three DPS), and how many seats are open in all; nil in a raid. You count as
+-- the role you're listed as when you haven't been given one.
+function ns.OpenSeats()
+    if IsInRaid and IsInRaid() then return nil end
+    local units = ns.MyGroupUnits()
+    local t, h, d = 0, 0, 0
+    for _, unit in ipairs(units) do
+        local r = UnitGroupRolesAssigned(unit)
+        if (not r or r == "NONE") and UnitIsUnit(unit, "player") then
+            local mine = ns.MyListedRoles()
+            local n = mine and ((mine.tank and 1 or 0) + (mine.healer and 1 or 0) + (mine.dps and 1 or 0)) or 0
+            if n == 1 then r = mine.tank and "TANK" or mine.healer and "HEALER" or "DAMAGER" end
+        end
+        if r == "TANK" then t = t + 1 elseif r == "HEALER" then h = h + 1 elseif r == "DAMAGER" then d = d + 1 end
+    end
+    return { tank = math.max(0, 1 - t), healer = math.max(0, 1 - h), dps = math.max(0, 3 - d) }, math.max(0, 5 - #units)
+end
+
+-- The zone a dungeon's entrance is in, by name ("Desolace"), or nil.
+function ns.EntranceZoneName(activityID)
+    local a = activityID and ns.GetActivity(activityID)
+    local zones = a and a.mapID and ENTRANCE_ZONES[a.mapID]
+    local info = zones and C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(zones[1])
+    return info and info.name or nil
+end
+
 -- The highest level in your party (just you when you're alone).
 function ns.MyGroupMaxLevel()
     local best = 0
@@ -1576,6 +1755,14 @@ function ns.GetFiltered()
             end
         end
         if mine.isSolo then table.insert(players, 1, mine) else table.insert(groups, 1, mine) end
+    else
+        -- Not listed and not in a group: the game still returns your old (delisted) listing for a
+        -- while. It's no use to you there (List again repeats it), so it goes.
+        for _, list in ipairs({ groups, players }) do
+            for i = #list, 1, -1 do
+                if list[i].isSelf then table.remove(list, i) end
+            end
+        end
     end
     -- Groups and players looking in chat (Chat.lua), unless they also have a listing here.
     if ns.ChatEntries then
@@ -1604,9 +1791,17 @@ function ns.GetFiltered()
     local ctx = ns.FitContext()
     for _, e in ipairs(groups) do if Passes(e, f) then ns.ComputeFit(e, ctx) fg[#fg + 1] = e end end
     for _, e in ipairs(players) do if Passes(e, f) then ns.ComputeFit(e, ctx) fp[#fp + 1] = e end end
+    -- For an empty list's message: how many Clear filters would bring back. Only counted when a
+    -- list comes out empty (it's the only time it shows), so a redraw doesn't test everything twice.
+    local hg, hp = 0, 0
+    if #fg == 0 or #fp == 0 then
+        local cleared = ClearedFilters(f)
+        if #fg == 0 then for _, e in ipairs(groups) do if Passes(e, cleared) then hg = hg + 1 end end end
+        if #fp == 0 then for _, e in ipairs(players) do if Passes(e, cleared) then hp = hp + 1 end end end
+    end
     table.sort(fg, SortEntries)
     table.sort(fp, SortEntries)
-    return fg, fp, #groups, #players
+    return fg, fp, #groups, #players, hg, hp
 end
 
 ---------------------------------------------------------------------------
@@ -2282,6 +2477,44 @@ end
 
 function ns.InviteMessage()
     return ns.db.inviteMessage or ns.DEFAULT_INVITE_MESSAGE
+end
+
+-- Quick replies: short answers to whispers on the People tab, sent in one click. Four, each
+-- editable in the Messages window (empty hides it); placeholders work as in the other messages.
+ns.DEFAULT_QUICK_REPLIES = {
+    L["Sorry, we're full now. Good luck!"],
+    L["Invite coming!"],
+    L["What role do you play?"],
+    L["Sorry, we've got that role already."],
+}
+
+function ns.QuickReplies()
+    local out = {}
+    for i, default in ipairs(ns.DEFAULT_QUICK_REPLIES) do
+        local t = ns.db.quickReplies and ns.db.quickReplies[i]
+        if t == nil then t = default end
+        out[i] = t
+    end
+    return out
+end
+
+function ns.SetQuickReply(i, text)
+    ns.db.quickReplies = ns.db.quickReplies or {}
+    ns.db.quickReplies[i] = text
+end
+
+-- The listing a reply's placeholders are filled from: theirs is unknown, so your own.
+function ns.ReplyEntry(name)
+    local entry = ns.HasListing() and ns.GetListing()
+    return { leaderName = name, activityIDs = entry and entry.activityIDs or {} }
+end
+
+function ns.SendQuickReply(name, template)
+    if not (name and SendChatMessage) then return end
+    local text = ns.RenderMessage(template, ns.ReplyEntry(name))
+    if text == "" then return end
+    local ok, err = pcall(SendChatMessage, text, "WHISPER", nil, name)
+    if not ok then ns.Print(L["Couldn't send your reply: "] .. tostring(err)) end
 end
 
 -- Request to join: a whisper to the leader with your message ready; you press Enter to send it.

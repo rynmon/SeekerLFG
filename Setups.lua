@@ -8,7 +8,7 @@ local L = ns.L -- translations (Locale.lua)
 -- you browse (category and activities) and the sort.
 local FILTER_KEYS = {
     "xpMode", "includeSelf", "levelMin", "levelMax", "playerRoles", "groupNeeds", "classes",
-    "hideFull", "hideUnknown", "hideFar", "greyOutsidePick",
+    "hideFull", "hideUnknown", "hideFar", "hideOld", "greyOutsidePick",
 }
 
 function ns.SetupNames()

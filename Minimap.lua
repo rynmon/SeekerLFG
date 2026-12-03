@@ -59,8 +59,29 @@ function ns.FillTooltip(tip, isMinimap)
             local ok, text = pcall(string.format, LFG_LIST_COMMENT_FORMAT or "\"%s\"", entry.comment)
             tip:AddLine(ok and text or entry.comment, 0.5, 0.5, 0.5, true)
         end
+        -- How it's doing: "Listed 12m · 4 whispers (2 new)".
+        local progress = ns.ListingProgressText and ns.ListingProgressText(true)
+        if progress then tip:AddLine(progress, 1, 0.82, 0) end
     else
         tip:AddLine(L["Groups and players side by side, filtered so you keep your XP."], 0.8, 0.8, 0.8, true)
+    end
+    -- What your last search found that passes your filters (in the last quarter of an hour).
+    if ns.lastResults and GetTime() - ns.lastResults < 15 * 60 and ns.GetFiltered then
+        local ok, groups, players = pcall(ns.GetFiltered)
+        if ok and groups then
+            local g = 0
+            for _, e in ipairs(groups) do if not e.isSelf then g = g + 1 end end
+            local p = 0
+            for _, e in ipairs(players) do if not e.isSelf then p = p + 1 end end
+            local ago = math.floor((GetTime() - ns.lastResults) / 60)
+            tip:AddLine((L["Last search (%s): %d groups and %d players pass your filters"]):format(
+                ago < 1 and L["just now"] or (L["%d min ago"]):format(ago), g, p), 0.8, 0.8, 0.8, true)
+        end
+    end
+    -- Whispers waiting on the People tab, listed or not.
+    local unread = ns.InboxUnread and ns.InboxUnread() or 0
+    if unread > 0 and not (entry and entry.activityIDs and #entry.activityIDs > 0) then
+        tip:AddLine((L["%d new whispers on the People tab"]):format(unread), 1, 0.82, 0)
     end
     -- Can't use the group finder (too low a level, for example): say why.
     local canUse, reason = ns.CanUseGroupFinder()

@@ -164,17 +164,87 @@ local function Commit(key, t)
     end
 end
 
+---------------------------------------------------------------------------
+-- Runs: each dungeon or raid your group goes into together
+---------------------------------------------------------------------------
+-- From going in to leaving the instance (a corpse run outside doesn't end it) or the group: how
+-- long it took, and who was in it. Anyone who left the group well before the end left early;
+-- their "grouped with" entry counts it. Kept per character while running (so a reload inside
+-- doesn't start a new one); finished runs are account-wide, newest first.
+local RUNS_MAX = 100
+local RUN_MIN = 2 * 60      -- shorter than this isn't a run
+local RUN_AWAY = 10 * 60    -- out of the instance this long and the run's over
+local LEFT_EARLY = 5 * 60   -- left the group this long before the end: left early
+
+local function CurrentRun() return SeekerLFGCharDB and SeekerLFGCharDB.run end
+local function SetRun(run)
+    SeekerLFGCharDB = SeekerLFGCharDB or {}
+    SeekerLFGCharDB.run = run
+end
+
+local function FinishRun()
+    local run = CurrentRun()
+    if not run then return end
+    SetRun(nil)
+    local finish = run.lastInside or run.start
+    if finish - run.start < RUN_MIN or not next(run.members or {}) then return end
+    local members = {}
+    for key, m in pairs(run.members) do
+        local early = m.left and finish - m.left >= LEFT_EARLY or nil
+        members[#members + 1] = { name = m.name, classFile = m.classFile, level = m.level, left = early }
+        local g = early and ns.db.grouped[key]
+        if g then g.leftEarly = (g.leftEarly or 0) + 1 end
+    end
+    table.sort(members, function(a, b) return (a.name or "") < (b.name or "") end)
+    local runs = ns.db.runs
+    table.insert(runs, 1, { what = run.what, start = run.start, duration = finish - run.start, members = members })
+    while #runs > RUNS_MAX do table.remove(runs) end
+    if Refresh then Refresh() end
+end
+
+-- By the run itself (a row's index can be out of date once a new run is added at the top).
+function ns.DeleteRun(run)
+    for i, r in ipairs(ns.db.runs) do
+        if r == run then table.remove(ns.db.runs, i) break end
+    end
+    Refresh()
+end
+
+local function InInstance()
+    local inInstance, kind = IsInInstance()
+    return inInstance and (kind == "party" or kind == "raid")
+end
+
 local function ScanGroup()
     if not ns.db then return end
     if not IsInGroup() then
+        -- Still inside, the group may just not be known yet (logging in there): the run goes on
+        -- until you're out (the game soon puts you out of a dungeon you're no longer grouped for).
+        if not InInstance() then FinishRun() end
         wipe(together)
         groupWhat, groupListedFor = nil, nil
         return
     end
-    local inInstance, kind = IsInInstance()
-    if inInstance and (kind == "party" or kind == "raid") then
+    local here
+    if InInstance() then
         local name = GetInstanceInfo()
-        if type(name) == "string" and name ~= "" then groupWhat = name end
+        if type(name) == "string" and name ~= "" then groupWhat, here = name, name end
+    end
+    local run = CurrentRun()
+    if here then
+        -- A different instance, or the same one long after (logged out inside it): a new run.
+        if run and (run.what ~= here or time() - (run.lastInside or run.start) > RUN_AWAY) then
+            FinishRun()
+            run = nil
+        end
+        if not run then
+            run = { what = here, start = time(), members = {} }
+            SetRun(run)
+        end
+        run.lastInside = time()
+    elseif run and time() - (run.lastInside or run.start) > RUN_AWAY then
+        FinishRun()
+        run = nil
     end
     local listing = ns.HasListing() and ns.GetListing()
     if listing and #listing.activityIDs == 1 then groupListedFor = ns.GetActivityName(listing.activityIDs[1]) end
@@ -198,11 +268,21 @@ local function ScanGroup()
                 local level = UnitLevel(unit)
                 if level and level > 0 then t.level = level end
                 if now - t.since >= GROUPED_AFTER then Commit(key, t) end
+                if run then
+                    local m = run.members[key] or {}
+                    m.name, m.classFile, m.level, m.left = name, t.classFile, t.level, nil
+                    run.members[key] = m
+                end
             end
         end
     end
     for key in pairs(together) do
         if not present[key] then together[key] = nil end
+    end
+    if run then
+        for key, m in pairs(run.members) do
+            if not present[key] and not m.left then m.left = time() end
+        end
     end
 end
 
@@ -223,6 +303,10 @@ function ns.GroupedText(name)
     if not g then return nil end
     local text = L["Grouped with you: "] .. (g.what and (g.what .. ", ") or "") .. Ago(g.time)
     if (g.count or 1) > 1 then text = text .. (L[" (%d times)"]):format(g.count) end
+    if (g.leftEarly or 0) > 0 then
+        text = text .. "|cffff7755" .. (g.leftEarly == 1 and L[", left a run early once"]
+            or (L[", left a run early %d times"]):format(g.leftEarly)) .. "|r"
+    end
     return text
 end
 
@@ -272,7 +356,30 @@ end
 ---------------------------------------------------------------------------
 local page, U
 local rows, data, scroll = {}, {}, 0
-local view = "whispers" -- or "grouped"
+local view = "whispers" -- or "grouped", or "runs"
+
+-- "34 min", "1 h 12 min"
+local function Duration(sec)
+    local m = math.floor((sec or 0) / 60 + 0.5)
+    if m < 60 then return (L["%d min"]):format(m) end
+    return (L["%d h %d min"]):format(math.floor(m / 60), m % 60)
+end
+
+local function ColoredName(m)
+    local r, g, b = U.ClassColor(m.classFile)
+    return U.Hex(r, g, b) .. (U.ShortName(m.name) or m.name or "?") .. "|r"
+end
+
+-- Quick replies: a menu of your short answers; click one to whisper it.
+local function QuickReplyMenu(root, name)
+    for _, text in ipairs(ns.QuickReplies()) do
+        if strtrim(text or "") ~= "" then
+            root:CreateButton(ns.RenderMessage(text, ns.ReplyEntry(name)), function() ns.SendQuickReply(name, text) end)
+        end
+    end
+    root:CreateDivider()
+    root:CreateButton(L["Edit quick replies..."], function() ns.ShowMessages() end)
+end
 
 local function Listed(key) return ns.listedNow and ns.listedNow[key] end
 
@@ -336,9 +443,26 @@ local function Locate(name)
     Refresh()
 end
 
+local function ShowRunTooltip(row, run)
+    U.AnchorBesideWindow(row, false)
+    GameTooltip:AddLine(run.what or "?", 1, 0.82, 0)
+    GameTooltip:AddLine((L["Took %s, %s"]):format(Duration(run.duration), Ago(run.start)), 0.8, 0.8, 0.8)
+    GameTooltip:AddLine(" ")
+    for _, m in ipairs(run.members or {}) do
+        local r, g, b = U.ClassColor(m.classFile)
+        GameTooltip:AddDoubleLine((U.ShortName(m.name) or m.name or "?") .. (m.left and ("  |cffff5555" .. L["left early"] .. "|r") or ""),
+            (LEVEL_ABBR or L["Lv"]) .. " " .. (m.level and tostring(m.level) or "?"), r, g, b, 0.8, 0.8, 0.8)
+    end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine(L["Right-click for more options."], 0.5, 0.5, 0.5)
+    GameTooltip:Show()
+    if U.MakeTooltipSolid then U.MakeTooltipSolid() end
+end
+
 local function ShowTooltip(row)
     local item = row.item
     if not item then return end
+    if item.kind == "run" then return ShowRunTooltip(row, item.run) end
     U.AnchorBesideWindow(row, false)
     local name = item.name
     local k = Known(item.key, name, item.classFile, item.level)
@@ -386,9 +510,17 @@ local function RowMenu(row)
     local item = row.item
     if not (item and MenuUtil and MenuUtil.CreateContextMenu) then return end
     local name = item.name
+    if item.kind == "run" then
+        MenuUtil.CreateContextMenu(row, function(_, root)
+            root:CreateTitle(item.run.what or "?")
+            root:CreateButton(DELETE or L["Delete"], function() ns.DeleteRun(item.run) end)
+        end)
+        return
+    end
     MenuUtil.CreateContextMenu(row, function(_, root)
         root:CreateTitle(U.ShortName(name) or name)
         root:CreateButton(SEND_MESSAGE or L["Whisper"], function() ns.Whisper(name) end)
+        if item.kind == "whisper" then QuickReplyMenu(root:CreateButton(L["Quick reply"]), name) end
         local invite = root:CreateButton(PARTY_INVITE or L["Invite"], function() ns.Invite(name, true) end)
         invite:SetEnabled(ns.InviteBlocker() == nil)
         root:CreateButton(ns.GetNote(name) and L["Edit note..."] or L["Add a note..."], function() ns.EditNote(name) end)
@@ -437,12 +569,17 @@ local function MakeRow(area, i)
     -- Right to left: dismiss (or forget), invite, whisper, note, find.
     row.dismiss = U.IconButton(row, "Interface\\Buttons\\UI-StopButton", 16, L["Dismiss"], function()
         if not row.item then return end
-        if row.item.kind == "whisper" then ns.DismissWhisper(row.item.key) else ns.ForgetGrouped(row.item.key) end
+        if row.item.kind == "whisper" then ns.DismissWhisper(row.item.key)
+        elseif row.item.kind == "run" then ns.DeleteRun(row.item.run)
+        else ns.ForgetGrouped(row.item.key) end
     end)
     row.dismiss:SetPoint("RIGHT", -10, 0)
     row.dismiss:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        if row.item and row.item.kind == "grouped" then
+        if row.item and row.item.kind == "run" then
+            GameTooltip:SetText(DELETE or L["Delete"], 1, 1, 1)
+            GameTooltip:AddLine(L["Take this run off the list."], nil, nil, nil, true)
+        elseif row.item and row.item.kind == "grouped" then
             GameTooltip:SetText(L["Forget"], 1, 1, 1)
             GameTooltip:AddLine(L["Take them off this list. Grouping with them again adds them back."], nil, nil, nil, true)
         else
@@ -481,6 +618,19 @@ local function MakeRow(area, i)
         GameTooltip:Show()
     end)
     row.invite:SetScript("OnLeave", GameTooltip_Hide)
+
+    -- Quick reply (whispers only): a menu of your short answers, one click to send.
+    row.reply = U.RedButton(row, L["Reply"], 52, 20, true)
+    row.reply:SetPoint("RIGHT", row.invite, "LEFT", -8, 0)
+    row.reply:SetScript("OnClick", function(self)
+        if not (row.item and MenuUtil and MenuUtil.CreateContextMenu) then return end
+        local name = row.item.name
+        MenuUtil.CreateContextMenu(self, function(_, root)
+            root:CreateTitle(L["Quick reply"])
+            QuickReplyMenu(root, name)
+        end)
+    end)
+    U.Tooltip(row.reply, L["Quick reply"], L["Whisper one of your quick replies in one click (\"Sorry, we're full\"). Change them in the cog menu > Messages."])
 
     row.whisper = U.IconButton(row, "Interface\\GossipFrame\\GossipGossipIcon", 18, L["Whisper"], function()
         if row.item then ns.Whisper(row.item.name) end
@@ -532,6 +682,16 @@ local function Collect()
             w.kind = "whisper"
             data[#data + 1] = w
         end
+    elseif view == "runs" then
+        local filter = page.search and strtrim(page.search:GetText() or ""):lower() or ""
+        for i, r in ipairs(ns.db.runs) do
+            local names = {}
+            for _, m in ipairs(r.members or {}) do names[#names + 1] = m.name or "" end
+            local hay = ((r.what or "") .. " " .. table.concat(names, " ")):lower()
+            if filter == "" or hay:find(filter, 1, true) then
+                data[#data + 1] = { kind = "run", index = i, run = r, name = r.what, when = r.start }
+            end
+        end
     else
         local filter = page.search and strtrim(page.search:GetText() or ""):lower() or ""
         for key, g in pairs(ns.db.grouped) do
@@ -561,7 +721,28 @@ local function Render()
         rows[i] = row
         local item = data[scroll + i]
         row.item = item
-        if item then
+        local isRun = item and item.kind == "run"
+        local isWhisper = item and item.kind == "whisper"
+        row.reply:SetShown(isWhisper and true or false)
+        row.whisper:SetPoint("RIGHT", isWhisper and row.reply or row.invite, "LEFT", -8, 0)
+        for _, b in ipairs({ row.invite, row.whisper, row.note }) do b:SetShown(not isRun) end
+        if isRun then
+            local run = item.run
+            row.icon:SetVertexColor(1, 1, 1, 1)
+            row.icon:SetTexCoord(0, 1, 0, 1)
+            if U.HasAtlas("worldquest-icon-dungeon") then row.icon:SetAtlas("worldquest-icon-dungeon")
+            else row.icon:SetTexture("Interface\\Minimap\\Dungeon") end
+            row.name:SetText(run.what or "?")
+            row.name:SetTextColor(1, 0.82, 0)
+            row.details:SetText("|cffb0b0b0" .. Duration(run.duration) .. "  ·  " .. Ago(run.start) .. "|r")
+            local names = {}
+            for _, m in ipairs(run.members or {}) do
+                names[#names + 1] = ColoredName(m) .. (m.left and (" |cffff5555(" .. L["left early"] .. ")|r") or "")
+            end
+            row.line2:SetText(table.concat(names, ", "))
+            row.locate:Hide()
+            row:Show()
+        elseif item then
             local k = Known(item.key, item.name, item.classFile, item.level)
             SetIcon(row.icon, k.classFile)
             row.name:SetText(U.ShortName(item.name) or item.name)
@@ -595,6 +776,10 @@ local function Render()
         if view == "whispers" then
             page.empty:SetText(ns.HasListing() and L["No whispers yet. Whispers you get while you're listed show up here, with Invite buttons."]
                 or L["You're not listed. List yourself or your group, and whispers you get while listed show up here."])
+        elseif view == "runs" and page.search and strtrim(page.search:GetText() or "") ~= "" then
+            page.empty:SetText(L["No runs match that."])
+        elseif view == "runs" then
+            page.empty:SetText(L["Every dungeon or raid your group goes into is kept here: how long it took, who was in it, and who left early."])
         elseif page.search and strtrim(page.search:GetText() or "") ~= "" then
             page.empty:SetText(L["Nobody you've grouped with matches that."])
         else
@@ -606,9 +791,11 @@ local function Render()
     local nWhispers = ns.InboxCount()
     page.whispersTab.text:SetText(nWhispers > 0 and (L["Whispers (%d)"]):format(nWhispers) or L["Whispers"])
     page.clear:SetShown(view == "whispers" and nWhispers > 0)
-    if page.search then page.search:SetShown(view == "grouped") end
+    if page.search then page.search:SetShown(view ~= "whispers") end
     if view == "whispers" then
         page.totals:SetText(ns.HasListing() and L["Listed: collecting whispers"] or L["Not listed"])
+    elseif view == "runs" then
+        page.totals:SetText((L["%d runs"]):format(#ns.db.runs))
     else
         local n = 0
         for _ in pairs(ns.db.grouped) do n = n + 1 end
@@ -650,12 +837,16 @@ function ns.BuildPeoplePage(f, p)
         function() SetView("grouped") end, L["Grouped with"],
         L["Everyone you've been in a group with for a few minutes, with what you ran and when. Their cards and tooltips say so too."])
     page.groupedTab:SetPoint("LEFT", page.whispersTab, "RIGHT", 6, 0)
+    page.runsTab = U.Chip(page, 110, 24, L["Runs"], nil, function() return view == "runs" end,
+        function() SetView("runs") end, L["Runs"],
+        L["Every dungeon or raid your group goes into: how long it took, who was in it, and who left early."])
+    page.runsTab:SetPoint("LEFT", page.groupedTab, "RIGHT", 6, 0)
 
     local search = U.TryCreate("EditBox", "SeekerLFGPeopleSearch", page, "SearchBoxTemplate")
         or CreateFrame("EditBox", "SeekerLFGPeopleSearch", page, "InputBoxTemplate")
     search:SetSize(200, 24)
     search:SetAutoFocus(false)
-    search:SetPoint("LEFT", page.groupedTab, "RIGHT", 16, 0)
+    search:SetPoint("LEFT", page.runsTab, "RIGHT", 16, 0)
     if search.Instructions then search.Instructions:SetText(L["Name or dungeon"]) end
     search:HookScript("OnTextChanged", function() scroll = 0 Render() end)
     search:SetScript("OnEnterPressed", search.ClearFocus)

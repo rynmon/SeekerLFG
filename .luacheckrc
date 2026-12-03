@@ -8,8 +8,10 @@ exclude_files = { ".github" }
 -- and game tables it adds to.
 globals = {
     "BINDING_NAME_SEEKERLFG_SEARCH",
+    "BINDING_NAME_SEEKERLFG_RELIST",
     "BINDING_NAME_SEEKERLFG_TOGGLE",
     "SeekerLFG_BindingSearch",
+    "SeekerLFG_BindingRelist",
     "SeekerLFG_BindingToggle",
     "SeekerLFG_OnAddonCompartmentClick",
     "SeekerLFG_OnAddonCompartmentEnter",
@@ -29,6 +31,7 @@ read_globals = {
     "ACCEPT",
     "Ambiguate",
     "BACK",
+    "CLOSE",
     "BOSSES_KILLED",
     "ButtonFrameTemplate_HideButtonBar",
     "ButtonFrameTemplate_HidePortrait",
@@ -58,6 +61,7 @@ read_globals = {
     "Constants",
     "CreateFrame",
     "DAMAGER",
+    "DELETE",
     "DESCRIPTION",
     "DESCRIPTION_OF_YOUR_GROUP",
     "DESCRIPTION_OF_YOUR_GROUP_MANDATORY",

@@ -5,4 +5,7 @@
 	<Binding name="SEEKERLFG_SEARCH" category="Seeker LFG">
 		SeekerLFG_BindingSearch()
 	</Binding>
+	<Binding name="SEEKERLFG_RELIST" category="Seeker LFG">
+		SeekerLFG_BindingRelist()
+	</Binding>
 </Bindings>

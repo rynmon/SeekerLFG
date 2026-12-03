@@ -4,7 +4,7 @@
 ## Author: rynmon
 ## X-License: MIT
 ## X-Curse-Project-ID: 1828797
-## Version: 1.1.0
+## Version: 1.2.0
 ## SavedVariables: SeekerLFGDB
 ## SavedVariablesPerCharacter: SeekerLFGCharDB
 ## OptionalDeps: WhisperMessenger

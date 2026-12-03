@@ -1,5 +1,5 @@
--- Seeker LFG: the Messages window. Your own Request to join message, and an optional whisper sent
--- when you invite someone, with [placeholders] filled in for each listing.
+-- Seeker LFG: the Messages window. Your own Request to join message, an optional whisper sent
+-- when you invite someone, and your quick replies to whispers, with [placeholders] filled in.
 local ADDON, ns = ...
 local L = ns.L -- translations (Locale.lua)
 
@@ -141,14 +141,45 @@ local function Build()
         U.Tooltip(b, "[" .. t[1] .. "]", t[2])
         x = x + 86
     end
+    y = y - 18 - (row + 1) * 26 - 12
+
+    -- Quick replies: four short answers, two to a row, for the People tab's Reply button.
+    local quickLabel = U.Text(frame, "GameFontNormal")
+    quickLabel:SetPoint("TOPLEFT", 18, y)
+    quickLabel:SetText(L["Quick replies"])
+    local quickHint = U.Text(frame, "GameFontHighlightSmall")
+    quickHint:SetPoint("LEFT", quickLabel, "RIGHT", 8, 0)
+    quickHint:SetTextColor(0.65, 0.65, 0.65)
+    quickHint:SetText(L["the People tab's Reply button whispers one in a click; empty hides it"])
+    frame.quick = {}
+    local half = math.floor((W - 46) / 2) - 6
+    for i = 1, #ns.DEFAULT_QUICK_REPLIES do
+        local edit = CreateFrame("EditBox", nil, frame, "InputBoxTemplate")
+        edit:SetSize(half, 24)
+        edit:SetPoint("TOPLEFT", 24 + ((i - 1) % 2) * (half + 14), y - 18 - math.floor((i - 1) / 2) * 28)
+        edit:SetAutoFocus(false)
+        edit:SetMaxLetters(200)
+        edit:SetText(ns.QuickReplies()[i] or "")
+        edit:SetCursorPosition(0)
+        local function set(t) ns.SetQuickReply(i, t) end
+        edit:SetScript("OnTextChanged", function(self, user) if user then set(self:GetText()) end end)
+        edit.seekerSet = set
+        edit:SetScript("OnEditFocusGained", function(self) lastBox = self end)
+        edit:SetScript("OnEnterPressed", edit.ClearFocus)
+        edit:SetScript("OnEscapePressed", edit.ClearFocus)
+        frame.quick[i] = edit
+    end
+    y = y - 18 - math.ceil(#ns.DEFAULT_QUICK_REPLIES / 2) * 28
+    frame:SetHeight(math.max(H, -y + 48))
 
     local reset = U.RedButton(frame, RESET_TO_DEFAULT or L["Reset to defaults"], 150, 22)
     reset:SetPoint("BOTTOMLEFT", 14, 8)
     reset:SetScript("OnClick", function()
         PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
-        ns.db.requestMessage, ns.db.inviteMessage = nil, nil
+        ns.db.requestMessage, ns.db.inviteMessage, ns.db.quickReplies = nil, nil, nil
         frame.boxes[1].edit:SetText(ns.DEFAULT_REQUEST_MESSAGE)
         frame.boxes[2].edit:SetText(ns.DEFAULT_INVITE_MESSAGE)
+        for i, edit in ipairs(frame.quick) do edit:SetText(ns.DEFAULT_QUICK_REPLIES[i]) end
         UpdatePreviews()
     end)
     local done = U.RedButton(frame, DONE or L["Done"], 110, 22)

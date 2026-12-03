@@ -182,6 +182,12 @@ local function Build()
     Toggle(L["Play a sound"], function() return A.sound end, function(v) A.sound = v end)
     Toggle(L["Flash the game's icon"], function() return A.flash end, function(v) A.flash = v end,
         L["Flash the game's taskbar icon when it's in the background."])
+    Toggle(L["Tell me which dungeons give full XP when I level"], function() return ns.db.levelUpAlert ~= false end,
+        function(v) ns.db.levelUpAlert = v end,
+        L["On levelling up: the dungeons that now give you full XP (marked new in the activity menu), and any that no longer do."])
+    Toggle(L["Show who's where when my party fills"], function() return ns.db.readyCheck == true end,
+        function(v) ns.db.readyCheck = v end,
+        L["When your party reaches five for a dungeon, a small window shows where everyone is and how far from the entrance, with a button to tell the party where to meet. /seeker ready opens it any time."])
     Note(L["The game only lets a search run from a key press or click. Bind \"Search again\" (Options > Keybindings > Seeker LFG) to search with the window closed and hear about new matches."])
 
     -- Actions
