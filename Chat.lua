@@ -34,7 +34,7 @@ local function BuildIndex()
     local firstCount, firstID = {}, {}
     local STOP = { lower = true, upper = true, the = true, ruins = true, temple = true, old = true,
         hall = true, halls = true, city = true, keep = true, tower = true, scarlet = true, blackrock = true,
-        dire = true, razorfen = true, stratholme = true }
+        dire = true, razorfen = true, stratholme = true, hyjal = true }
     for _, cat in ipairs(LFG.GetAvailableCategories() or {}) do
         for _, id in ipairs(LFG.GetAvailableActivities(cat) or {}) do
             local a = ns.GetActivity(id)
@@ -79,7 +79,8 @@ local ALIASES = {
     cath = { "cathedral" }, cathedral = { "cathedral" }, armory = { "armory" }, armoury = { "armory" },
     graveyard = { "graveyard" }, library = { "library" },
     mc = { "molten core" }, ony = { "onyxia" }, onyxia = { "onyxia" }, bwl = { "blackwing" }, zg = { "zul'gurub" },
-    aq20 = { "ruins of ahn'qiraj" }, aq40 = { "temple of ahn'qiraj" }, naxx = { "naxxramas" },
+    aq20 = { "ahn'qiraj", "ruins" }, aq40 = { "ahn'qiraj", "temple" }, naxx = { "naxxramas" },
+    bd = { "barrow deeps" }, barrow = { "barrow deeps" }, barrows = { "barrow deeps" },
     wsg = { "warsong" }, av = { "alterac valley" }, stv = { "stranglethorn" },
 }
 
@@ -125,6 +126,17 @@ local function FindActivities(t)
     end
     for word, id in pairs(index.firstWord) do
         if Has(t, word) then found[id] = true end
+    end
+    -- "Hyjal": the raid (Hyjal Summit), unless it says Mount Hyjal or quests, which is the zone.
+    if Has(t, "hyjal") and not (Has(t, "mount") or Has(t, "quest") or Has(t, "quests") or Has(t, "questing")) then
+        local raid = {}
+        ByPhrases(raid, "hyjal summit")
+        if next(raid) then
+            for _, entry in ipairs(index.all) do
+                if entry.full == " mount hyjal " then found[entry.id] = nil end
+            end
+            for id in pairs(raid) do found[id] = true end
+        end
     end
     if not next(found) then return nil end
     local ids = {}

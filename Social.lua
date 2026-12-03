@@ -182,25 +182,34 @@ end
 ---------------------------------------------------------------------------
 -- Fill my group
 ---------------------------------------------------------------------------
+function ns.ListedForRaid()
+    local listing = ns.HasListing() and ns.GetListing()
+    for _, id in ipairs(listing and listing.activityIDs or {}) do
+        if ns.IsRaidActivity(id) then return true end
+    end
+    return false
+end
+
 -- For leaders: show the players who play a role your group is missing, with full XP for it, in
 -- your listing's activities when you're listed. A dungeon party wants one tank, one healer and
--- three DPS; roles come from the group's assigned roles (a Role check sets them).
+-- three DPS, a raid more of each; roles come from the group's assigned roles (a Role check sets them).
 function ns.FillMyGroup()
     local blocker = ns.InviteBlocker and ns.InviteBlocker()
     if blocker then ns.Print(blocker) return end
-    local units = ns.MyGroupUnits()
     local inRaid = IsInRaid and IsInRaid()
-    if not inRaid and #units >= 5 then
-        ns.Print(L["Your party is full."])
+    local _, open = ns.OpenSeats()
+    if open <= 0 then
+        ns.Print(inRaid and L["Your raid is full."] or L["Your party is full."])
         return
     end
+    local forRaid = ns.ListedForRaid()
     local need, unassigned = ns.MyGroupNeeds()
     need = need or { tank = true, healer = true, dps = true } -- alone: anyone
     if not (need.tank or need.healer or need.dps) then need.dps = true end
 
     local F = ns.db.filters
     for k in pairs(F.playerRoles) do F.playerRoles[k] = need[k] and true or false end
-    F.xpMode = "strict"
+    F.xpMode = forRaid and "off" or "strict"
     F.includeSelf = true
     wipe(F.classes)
     if ns.HasListing() then ns.db.searchSelf = true end
@@ -214,7 +223,11 @@ function ns.FillMyGroup()
     if need.tank then wanted[#wanted + 1] = TANK or L["Tank"] end
     if need.healer then wanted[#wanted + 1] = HEALER or L["Healer"] end
     if need.dps then wanted[#wanted + 1] = DAMAGER or L["DPS"] end
-    ns.Print((L["Showing players who can play %s, with full XP for your group. Click in the window to search."]):format(table.concat(wanted, " / ")))
+    ns.Print((forRaid and L["Showing players who can play %s. Click in the window to search."]
+        or L["Showing players who can play %s, with full XP for your group. Click in the window to search."]):format(table.concat(wanted, " / ")))
+    if not inRaid and #ns.MyGroupUnits() >= 5 then
+        ns.Print(L["Convert your party to a raid to invite more than five."])
+    end
     if unassigned and IsInGroup() then
         ns.Print(L["Not everyone has a role: a Role check (List yourself page) makes this more accurate."])
     end
@@ -222,7 +235,8 @@ end
 
 -- Invite to fill: the players at the top of the Players list (as filtered and sorted) who'd fill
 -- your party's open seats, scarce roles first, with full XP and not already asked. For a leader
--- (or assistant) of a party, or someone listed alone. A list of { e = entry, role = key }.
+-- (or assistant) of a group, or someone listed alone. Five at most at a time, and no more than a
+-- party holds until it's a raid. A list of { e = entry, role = key }.
 local DONE_STATES = { invited = true, declined = true, busy = true, joined = true }
 function ns.FillPicks(players)
     if not players or ns.InviteBlocker() then return {} end
@@ -232,12 +246,15 @@ function ns.FillPicks(players)
         return {}
     end
     local seats, open = ns.OpenSeats()
-    if not seats or open <= 0 then return {} end
+    open = math.min(open, 5)
+    if not (IsInRaid and IsInRaid()) then open = math.min(open, 5 - #ns.MyGroupUnits()) end
+    if open <= 0 then return {} end
+    local forRaid = ns.ListedForRaid()
     local picks, used = {}, {}
     for _, role in ipairs({ "tank", "healer", "dps" }) do
         for _, e in ipairs(players) do
             if open <= 0 or seats[role] <= 0 then break end
-            if not used[e] and ns.CanInvite(e) and e.xpStatus == "safe" and not e.isDelisted and not e.outsidePick
+            if not used[e] and ns.CanInvite(e) and (forRaid or e.xpStatus == "safe") and not e.isDelisted and not e.outsidePick
                 and e.roles and e.roles[role] and not DONE_STATES[ns.ContactState(e.leaderName) or ""] then
                 used[e] = true
                 picks[#picks + 1] = { e = e, role = role }

@@ -38,6 +38,14 @@ local CATEGORY_ATLAS = {
     [120] = "groupfinder-button-custom-pve",
 }
 
+-- Until the game offers you raids, their button is greyed out and says when they come: they open
+-- on 9 December 2026, for level 60. Nil when there's nothing to say.
+local RAIDS, RAID_LEVEL = 114, 60
+function L.RaidsWhen()
+    if time() < time({ year = 2026, month = 12, day = 9, hour = 0 }) then return T["Opens 9 December, for level 60"] end
+    if (UnitLevel("player") or 0) < RAID_LEVEL then return T["For level 60"] end
+end
+
 local function HasPlaystyles()
     return Enum.LFGEntryGeneralPlaystyle ~= nil and GetGeneralPlaystyleString ~= nil
 end
@@ -432,10 +440,11 @@ end
 -- Things worth knowing before you post (never blockers): activities you'd get no XP from, and
 -- instances you're already saved to.
 function L.Warnings()
-    local noXP, saved = {}, {}
+    local noXP, saved, key = {}, {}, nil
     for id, on in pairs(L.selected) do
         if on then
-            if XPFor(id) == "none" then noXP[#noXP + 1] = ns.GetActivityName(id) end
+            key = key or ns.MissingKey(id)
+            if XPFor(id) == "none" and not ns.IsRaidActivity(id) then noXP[#noXP + 1] = ns.GetActivityName(id) end
             local done, total = InstanceLock(id)
             if done then saved[#saved + 1] = ("%s (%d/%d)"):format(ns.GetActivityName(id), done, total) end
         end
@@ -451,6 +460,7 @@ function L.Warnings()
         lines[#lines + 1] = (IsInGroup() and T["No XP for your party in: "] or T["No XP for you in: "]) .. List(noXP)
     end
     if #saved > 0 then lines[#lines + 1] = T["You're saved to: "] .. List(saved) end
+    if key then lines[#lines + 1] = (T["Onyxia's Lair needs the %s in your bags"]):format(key) end
     return table.concat(lines, ".  ")
 end
 
@@ -586,7 +596,7 @@ local function MakeRow(parent, i)
         local a = ns.GetActivity(item.activityID)
         GameTooltip:SetText(a and a.fullName or ns.GetActivityName(item.activityID), 1, 1, 1)
         local lo, hi = ns.GetActivityRange(item.activityID)
-        if lo then
+        if lo and not ns.IsRaidActivity(item.activityID) then
             GameTooltip:AddLine((T["Mobs ~%d-%d. Full XP while nobody in the group is above %d."]):format(lo, hi, lo + ns.XP_GAP),
                 0.8, 0.8, 0.8, true)
         end
@@ -595,6 +605,8 @@ local function MakeRow(parent, i)
             GameTooltip:AddLine((INSTANCE_LOCK_WARNING_PREVIOUSLY_SAVED or T["You're saved to this instance: %d/%d bosses."]):format(done, total),
                 1, 0.3, 0.3, true)
         end
+        local key = ns.MissingKey(item.activityID)
+        if key then GameTooltip:AddLine((T["You need the %s in your bags to get in."]):format(key), 1, 0.3, 0.3, true) end
         GameTooltip:Show()
     end)
     row:SetScript("OnLeave", GameTooltip_Hide)
@@ -887,6 +899,8 @@ function ns.RefreshListingPage(filtersChanged)
         for _, id in ipairs(LFG.GetAvailableCategories and LFG.GetAvailableCategories() or {}) do
             if #ns.GetFilteredActivities(id) > 0 then cats[#cats + 1] = id end
         end
+        local raidsWhen = #cats > 0 and not tContains(cats, RAIDS) and L.RaidsWhen() or nil
+        if raidsWhen then table.insert(cats, cats[1] == 2 and 2 or 1, RAIDS) end -- after Dungeons
         -- The game's buttons at their own size, stacked and centred in the column below the title.
         local n = math.max(1, #cats)
         local gap = 10
@@ -898,10 +912,16 @@ function ns.RefreshListingPage(filtersChanged)
             b:ClearAllPoints()
             b:SetPoint("TOP", 0, top - (i - 1) * (catView.buttonH + gap))
             b.categoryID = id
-            b.text:SetText(ns.GetCategoryName(id) or "?")
+            b.text:SetText(ns.GetCategoryName(id) or id == RAIDS and T["Raids"] or "?")
+            local soon = id == RAIDS and raidsWhen
+            b:SetEnabled(not soon)
+            b:SetAlpha(soon and 0.55 or 1)
+            b.art:SetDesaturated(soon and true or false)
             -- What's in it for you: how many activities at your level, or that it's free-form.
             local info = ns.GetCategoryInfo(id)
-            if info and info.autoChooseActivity then
+            if soon then
+                b.sub:SetText(soon)
+            elseif info and info.autoChooseActivity then
                 b.sub:SetText(T["Anything else: you describe it"])
             else
                 local acts = ns.GetFilteredActivities(id)

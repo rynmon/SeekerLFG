@@ -39,6 +39,7 @@ read_globals = {
     "C_ClassColor",
     "C_Discord",
     "C_FriendList",
+    "C_Item",
     "C_LFGInfo",
     "C_LFGList",
     "C_LFGListRoles",

@@ -1505,6 +1505,8 @@ function ns.AddActivityLines(tip, ids, mineIDs, withDetails, goldHeaders, maxVer
             text = text .. (lo and (" (%d-%d)"):format(lo, hi) or "") .. (where and ("  |cff999999%s|r"):format(where) or "")
             local done, total = ns.InstanceLock(id)
             if done then text = text .. "  |cffff5555" .. (L["saved %d/%d"]):format(done, total) .. "|r" end
+            local key = ns.MissingKey(id)
+            if key then text = text .. "  |cffff5555" .. (L["you need the %s"]):format(key) .. "|r" end
         end
         if IsMine(id) then text = "|cff66bbff" .. text .. "|r" end
         tip:AddLine((indent and "    " or "") .. text, goldHeaders and 1 or 0.6, goldHeaders and 1 or 0.6, goldHeaders and 1 or 0.6)
@@ -1700,6 +1702,7 @@ function ns.ShowEntryTooltip(owner, e)
 
     -- XP for you: the verdict in its colour, then why.
     Part(function()
+        if ns.IsRaidActivity(e.xpActivity or (e.activityIDs or {})[1]) then return end -- no XP at the top level
         Gap()
         local c = XP_COLORS[e.xpStatus or "unknown"]
         GameTooltip:AddLine(XP_LABELS[e.xpStatus or "unknown"] .. " " .. XPMark(e.xpStatus), c[1], c[2], c[3])
@@ -1920,7 +1923,7 @@ function ns.StatusParts(numGroups, numPlayers)
     local selList = ns.SelectedActivities()
     local sel = selList and #selList == 1 and selList[1]
     local lo, hi
-    if sel then lo, hi = ns.GetActivityRange(sel) end -- both values ("sel and f()" would keep only the first)
+    if sel and not ns.IsRaidActivity(sel) then lo, hi = ns.GetActivityRange(sel) end -- both values ("sel and f()" would keep only the first)
     if lo then
         local note
         local who = IsInGroup() and L["your party"] or L["you"]

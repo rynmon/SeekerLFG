@@ -7,6 +7,24 @@ local _, ns = ...
 
 ns.CHANGELOG = {
 	{
+		version = "1.3.0",
+		date = "3 December 2026",
+		sections = {
+			{ "New", {
+				{ "Ready for raids.", "Barrow Deeps, Hyjal Summit and Onyxia's Lair open on 9 December. Seeker knows where they are, so players' distance from the entrance counts for them too, and picks them up from chat (\"LF3M Barrow need heal\")." },
+				{ "When raids open.", "Until the game offers you raids, the List yourself page shows their button greyed out, with when they open." },
+				{ "Fill a raid.", "Fill my group, Invite to fill and role alerts now go by the size of the raid you're listed for (10, 20 or 40), with more tanks and healers the bigger it is. Invite to fill asks up to five players at a time." },
+				{ "Drakefire Amulet.", "Onyxia's Lair only lets you in with one in your bags. You're told when you haven't got it, before you list and on groups' tooltips." },
+			} },
+			{ "Tidier", {
+				{ "No XP talk for raids.", "Raids have their own heading in the activity lists, and their tooltips leave out XP." },
+			} },
+			{ "Fixed", {
+				{ "Ahn'Qiraj in chat.", "\"aq20\" and \"aq40\" find their raids." },
+			} },
+		},
+	},
+	{
 		version = "1.2.1",
 		date = "3 December 2026",
 		sections = {

@@ -195,6 +195,7 @@ function ns.GetActivity(id)
     if a == nil then
         a = (LFG.GetActivityInfoTable and LFG.GetActivityInfoTable(id)) or false
         activityCache[id] = a
+        if a and ns.LearnRaid then ns.LearnRaid(a) end
     end
     return a or nil
 end
@@ -301,6 +302,7 @@ end
 
 -- What each activity would give you in XP at your level, for the activity menu's sections.
 ns.ACTIVITY_SECTIONS = {
+    { key = "raid", title = L["Raids at your level"], color = "|cffffd100" },
     { key = "full", title = L["Full XP for you"], color = "|cff55ff55" },
     { key = "above", title = L["Above your level"], color = "|cffff9933" },
     { key = "some", title = L["Some XP (only the tougher mobs)"], color = "|cffffd133" },
@@ -314,8 +316,17 @@ function ns.MyXPLevel()
     return (ns.MyGroupMaxLevel and ns.MyGroupMaxLevel()) or UnitLevel("player") or 0
 end
 
+-- The game's Raids category. Raids are for the top level, where XP means nothing, so they get no
+-- XP verdicts.
+local RAID_CATEGORY = 114
+function ns.IsRaidActivity(id)
+    local a = id and ns.GetActivity(id)
+    return a ~= nil and a.categoryID == RAID_CATEGORY
+end
+
 function ns.ActivityXPClass(id)
     local lo, hi = ns.GetActivityRange(id)
+    if ns.IsRaidActivity(id) then return lo and lo > (UnitLevel("player") or 0) and "above" or "raid" end
     if not lo then return "other" end
     local me = ns.MyXPLevel()
     if me > hi + ns.XP_GAP then return "none" end
@@ -440,6 +451,7 @@ local DUNGEON_NAMES = {
     { "sunken temple", EASTERN }, { "atal'hakkar", EASTERN }, { "blackrock", EASTERN },
     { "scholomance", EASTERN }, { "stratholme", EASTERN }, { "molten core", EASTERN },
     { "blackwing", EASTERN }, { "zul'gurub", EASTERN }, { "naxxramas", EASTERN },
+    { "barrow deeps", KALIMDOR }, { "hyjal summit", KALIMDOR },
 }
 
 local continentNames
@@ -545,6 +557,8 @@ local RAID_MAPS = { [249] = true, [509] = true, [531] = true, [409] = true, [469
 local function BareName(s) return ((s or ""):lower():gsub("^the ", ""):gsub("%s*%b()", "")) end
 local instances
 local function BuildInstances()
+    -- Seeing each raid's activity teaches LearnRaid (below) the ones the tables don't have.
+    for _, id in ipairs(LFG.GetAvailableActivities and LFG.GetAvailableActivities(RAID_CATEGORY) or {}) do ns.GetActivity(id) end
     instances = {}
     if not GetRealZoneText then return end
     for mapID, key in pairs(INSTANCE_CONTINENT) do
@@ -648,6 +662,38 @@ local ENTRANCE_ZONES = {
     [2998] = { 1437 }, -- Excavation Site: Wetlands
     [3065] = { 1455 }, -- Hall of Thanes: Ironforge
 }
+
+-- Forever's own raids, opening 9 December 2026. Their map IDs weren't in the game's data when this
+-- was written, so each is recognised by its activity: by its English name, or in other languages by
+-- its size (a map newer than every other raid's, in the Raids category).
+local NEW_RAIDS = {
+    { name = "barrow deeps", size = 10, zones = { 2482, 1452 } }, -- Mount Hyjal, and Winterspring
+    { name = "hyjal summit", size = 20, zones = { 2482 } },       -- Mount Hyjal
+}
+local FIRST_FOREVER_MAP = 2959
+function ns.LearnRaid(a)
+    local map = a.mapID
+    if a.categoryID ~= RAID_CATEGORY or not map or map == 0 or INSTANCE_CONTINENT[map] then return end
+    local name = (a.fullName or ""):lower()
+    local english = (GetLocale and GetLocale() or "enUS"):sub(1, 2) == "en"
+    for _, raid in ipairs(NEW_RAIDS) do
+        if name:find(raid.name, 1, true) or (not english and map >= FIRST_FOREVER_MAP and a.maxNumPlayers == raid.size) then
+            INSTANCE_CONTINENT[map], RAID_MAPS[map], ENTRANCE_ZONES[map] = KALIMDOR, true, raid.zones
+            instances = nil -- worked out again, with this one
+            return
+        end
+    end
+end
+
+-- Onyxia's Lair lets you in only with the Drakefire Amulet in your bags. Its name when this
+-- activity needs it and you haven't got it, else nil.
+local ONYXIA_MAP, DRAKEFIRE_AMULET = 249, 16309
+function ns.MissingKey(activityID)
+    local a = activityID and ns.GetActivity(activityID)
+    if not (a and a.mapID == ONYXIA_MAP and C_Item and C_Item.GetItemCount) then return nil end
+    if (C_Item.GetItemCount(DRAKEFIRE_AMULET) or 0) > 0 then return nil end
+    return C_Item.GetItemNameByID and C_Item.GetItemNameByID(DRAKEFIRE_AMULET) or L["Drakefire Amulet"]
+end
 
 -- Which zones border which, by the ways players walk between them (and Teldrassil's boat).
 local ZONE_LINKS = {
@@ -1288,6 +1334,14 @@ do
     end)
 end
 
+-- How many of each role a group this size usually takes. Raids: a rule of thumb, not the game's.
+function ns.RoleTargets(size)
+    if size <= 5 then return { tank = 1, healer = 1, dps = 3 } end
+    if size <= 10 then return { tank = 2, healer = 2, dps = size - 4 } end
+    if size <= 20 then return { tank = 3, healer = 5, dps = size - 8 } end
+    return { tank = 4, healer = 10, dps = size - 14 }
+end
+
 -- Open seats by role, from the game's own counts when it gives them.
 function ns.Remaining(e, role)
     -- A group from chat: the roles its message asked for (none named, so it could be anything).
@@ -1298,12 +1352,15 @@ function ns.Remaining(e, role)
     local c = e.counts
     if c then
         local key = ({ tank = "TANK_REMAINING", healer = "HEALER_REMAINING", dps = "DAMAGER_REMAINING" })[role]
-        if c[key] then return c[key] end
+        -- A raid with no seats left in any role by the game's counts, but not full, has none to go by.
+        local told = e.maxPlayers <= 5
+            or (c.TANK_REMAINING or 0) + (c.HEALER_REMAINING or 0) + (c.DAMAGER_REMAINING or 0) > 0
+        if c[key] and told then return c[key] end
     end
-    if e.maxPlayers - e.numMembers <= 0 then return 0 end
-    if role == "tank" then return e.tanks == 0 and 1 or 0 end
-    if role == "healer" then return e.healers == 0 and 1 or 0 end
-    return math.max(0, e.maxPlayers - 2 - e.dps)
+    local open = e.maxPlayers - e.numMembers
+    if open <= 0 then return 0 end
+    local have = { tank = e.tanks, healer = e.healers, dps = e.dps }
+    return math.min(open, math.max(0, ns.RoleTargets(e.maxPlayers)[role] - (have[role] or 0)))
 end
 
 -- Listed this long ago, a listing is marked old: its player has often moved on or logged off.
@@ -1620,15 +1677,27 @@ function ns.MyGroupUnits()
     return units
 end
 
--- The roles your party still needs: { tank, healer, dps }, all false when it's full; nil when
--- you're not in one. A dungeon party wants a tank, a healer and three DPS; a raid always takes
--- DPS. You count as the role you're listed as when you haven't been given one. Also returns
--- whether anyone has no role (a role check makes it more accurate).
-function ns.MyGroupNeeds()
-    if not IsInGroup() then return nil end
+-- How many your group is for: what you're listed for (a raid's 10, 20 or 40), else five, or in a
+-- raid the next size up from how many you are.
+local BATTLEGROUNDS = 118
+function ns.MyGroupSize()
+    local n = IsInGroup() and #ns.MyGroupUnits() or 1
+    local size = 0
+    local listing = ns.HasListing() and ns.GetListing()
+    for _, id in ipairs(listing and listing.activityIDs or {}) do
+        local a = ns.GetActivity(id)
+        if a and a.categoryID ~= BATTLEGROUNDS then size = math.max(size, a.maxNumPlayers or 0) end
+    end
+    if size >= 5 and size >= n then return size end
+    if not (IsInRaid and IsInRaid()) then return 5 end
+    return n < 10 and 10 or n < 20 and 20 or 40
+end
+
+-- Your group's open seats by role ({ tank, healer, dps }, see RoleTargets), how many are open in
+-- all, and whether anyone has no role. You count as the role you're listed as when you haven't
+-- been given one.
+function ns.OpenSeats()
     local units = ns.MyGroupUnits()
-    local inRaid = IsInRaid and IsInRaid()
-    if not inRaid and #units >= 5 then return { tank = false, healer = false, dps = false }, false end
     local t, h, d, unassigned = 0, 0, 0, false
     for _, unit in ipairs(units) do
         local r = UnitGroupRolesAssigned(unit)
@@ -1640,27 +1709,19 @@ function ns.MyGroupNeeds()
         if r == "TANK" then t = t + 1 elseif r == "HEALER" then h = h + 1 elseif r == "DAMAGER" then d = d + 1
         else unassigned = true end
     end
-    if inRaid then return { tank = t < 2, healer = h < 5, dps = true }, unassigned end
-    return { tank = t == 0, healer = h == 0, dps = d < 3 }, unassigned
+    local size = ns.MyGroupSize()
+    local want = ns.RoleTargets(size)
+    return { tank = math.max(0, want.tank - t), healer = math.max(0, want.healer - h), dps = math.max(0, want.dps - d) },
+        math.max(0, size - #units), unassigned
 end
 
--- Open seats in your party by role, as Fill my group fills them ({ tank, healer, dps }: a party is
--- a tank, a healer and three DPS), and how many seats are open in all; nil in a raid. You count as
--- the role you're listed as when you haven't been given one.
-function ns.OpenSeats()
-    if IsInRaid and IsInRaid() then return nil end
-    local units = ns.MyGroupUnits()
-    local t, h, d = 0, 0, 0
-    for _, unit in ipairs(units) do
-        local r = UnitGroupRolesAssigned(unit)
-        if (not r or r == "NONE") and UnitIsUnit(unit, "player") then
-            local mine = ns.MyListedRoles()
-            local n = mine and ((mine.tank and 1 or 0) + (mine.healer and 1 or 0) + (mine.dps and 1 or 0)) or 0
-            if n == 1 then r = mine.tank and "TANK" or mine.healer and "HEALER" or "DAMAGER" end
-        end
-        if r == "TANK" then t = t + 1 elseif r == "HEALER" then h = h + 1 elseif r == "DAMAGER" then d = d + 1 end
-    end
-    return { tank = math.max(0, 1 - t), healer = math.max(0, 1 - h), dps = math.max(0, 3 - d) }, math.max(0, 5 - #units)
+-- The roles your group still needs: { tank, healer, dps }, all false when it's full; nil when
+-- you're not in one. Also returns whether anyone has no role (a role check makes it more accurate).
+function ns.MyGroupNeeds()
+    if not IsInGroup() then return nil end
+    local seats, open, unassigned = ns.OpenSeats()
+    if open <= 0 then return { tank = false, healer = false, dps = false }, false end
+    return { tank = seats.tank > 0, healer = seats.healer > 0, dps = seats.dps > 0 }, unassigned
 end
 
 -- The zone a dungeon's entrance is in, by name ("Desolace"), or nil.
