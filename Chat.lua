@@ -359,6 +359,7 @@ do
     ev:RegisterEvent("PLAYER_LEVEL_UP")
     ev:SetScript("OnEvent", function(_, event, text, sender, _, _, _, _, _, _, channelBaseName, _, _, guid)
         if event == "CHAT_MSG_CHANNEL" then
+            if ns.IsSecret(text, sender, channelBaseName, guid) then return end
             local ok, err = pcall(OnChannelMessage, text, sender, channelBaseName, guid)
             if not ok and ns.debugChat then ns.Print("chat: " .. tostring(err)) end
         else

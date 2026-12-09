@@ -3,6 +3,16 @@
 local ADDON, ns = ...
 local L = ns.L -- translations (Locale.lua)
 
+-- Whether any of these is a value the game is hiding from addons (it does that to chat at times).
+-- type() still says "string" for one, but reading or comparing it is an error.
+function ns.IsSecret(...)
+    if not issecretvalue then return false end
+    for i = 1, select("#", ...) do
+        if issecretvalue((select(i, ...))) then return true end
+    end
+    return false
+end
+
 -- WoW Forever hotfix (Nov 2026): kill XP is nullified when the highest-level
 -- party member is MORE than 12 levels above the enemy.
 ns.XP_GAP = 12

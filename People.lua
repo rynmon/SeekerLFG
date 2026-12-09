@@ -331,9 +331,11 @@ do
     ev:SetScript("OnEvent", function(_, event, a1, a2, ...)
         if event == "CHAT_MSG_WHISPER" then
             local guid = select(10, ...) -- the event's 12th argument
+            if ns.IsSecret(a1, a2) then return end
+            if ns.IsSecret(guid) then guid = nil end
             pcall(OnWhisper, a1, a2, guid)
         elseif event == "CHAT_MSG_WHISPER_INFORM" then
-            pcall(OnWhisperSent, a2)
+            if not ns.IsSecret(a2) then pcall(OnWhisperSent, a2) end
         else
             if event == "PLAYER_LOGIN" then
                 C_Timer.NewTicker(30, function() pcall(ScanGroup) end)

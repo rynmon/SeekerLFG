@@ -87,7 +87,8 @@ do
     ev:RegisterEvent("GROUP_ROSTER_UPDATE")
     ev:RegisterEvent("PLAYER_ENTERING_WORLD")
     ev:SetScript("OnEvent", function(_, event, text, sender)
-        if event == "CHAT_MSG_SYSTEM" and type(text) == "string" then
+        if event == "CHAT_MSG_SYSTEM" then
+            if ns.IsSecret(text) or type(text) ~= "string" then return end
             for _, p in ipairs(patterns) do
                 local name = text:match(p[1])
                 if name then
@@ -97,7 +98,8 @@ do
                     return
                 end
             end
-        elseif event == "CHAT_MSG_WHISPER" and sender then
+        elseif event == "CHAT_MSG_WHISPER" then
+            if ns.IsSecret(sender) or not sender then return end
             local state = ns.ContactState(sender)
             if state == "requested" or state == "invited" then ns.MarkContact(sender, "replied") end
         else

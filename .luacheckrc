@@ -132,6 +132,7 @@ read_globals = {
     "IsInGuild",
     "IsInRaid",
     "IsShiftKeyDown",
+    "issecretvalue",
     "LE_PARTY_CATEGORY_HOME",
     "LEVEL",
     "LEVEL_ABBR",

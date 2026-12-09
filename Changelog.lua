@@ -7,6 +7,15 @@ local _, ns = ...
 
 ns.CHANGELOG = {
 	{
+		version = "1.3.1",
+		date = "9 December 2026",
+		sections = {
+			{ "Fixed", {
+				{ "Error from hidden chat.", "The game sometimes hides chat messages from addons, and Seeker gave an error when it tried to read one. It now skips them, so an invite's answer, a whisper or a chat post that's hidden won't show in Seeker." },
+			} },
+		},
+	},
+	{
 		version = "1.3.0",
 		date = "3 December 2026",
 		sections = {
