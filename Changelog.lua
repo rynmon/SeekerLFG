@@ -7,6 +7,31 @@ local _, ns = ...
 
 ns.CHANGELOG = {
 	{
+		version = "1.4.0",
+		date = "10 December 2026",
+		sections = {
+			{ "New", {
+				{ "Post in LFG chat.", "While you're listed, Post in LFG chat on the List yourself page (or /seeker post) posts your listing in the LookingForGroup channel: \"LF3M Hyjal Summit, need 1 tank, 2 heal\" for a group, \"LFG Hyjal Summit: 60 Priest, heal\" on your own. Once a minute at most, and five minutes on you're asked if you'd like to post again." },
+				{ "Your raid by class.", "In a raid, the List yourself page shows how many of each class you have, and pointing at it names them." },
+				{ "Hide raids you're saved to.", "A new option (cog menu and Options) hides groups listed only for raids or dungeons you're saved to, instead of greying them out." },
+				{ "Lockouts on the category buttons.", "The List yourself page's category buttons say how many of their raids or dungeons you're saved to this week." },
+			} },
+			{ "Easier", {
+				{ "A tighter List yourself page.", "Playstyle and voice chat sit side by side, and New player friendly beside the description, which leaves room for What you've picked: for each activity you tick, how far its entrance is from you, what it gives you in XP, and anything in the way (a lockout, a missing key). Click a line to find it in the list, its x to untick it, or Clear and Untick the ones to check at the top. The line at the bottom now only says what's stopping you listing." },
+				{ "The form remembers you.", "Not listed, the List yourself page starts with your last listing's playstyle and voice chat, so you rarely need to pick them again." },
+				{ "List again only when you can go.", "List again leaves out raids and dungeons above your level, and is greyed out (saying why) when Onyxia's Lair is all it would list and you haven't got the Drakefire Amulet." },
+			} },
+			{ "Fixed", {
+				{ "Raids at every level.", "The game offers raids at any level, so the List yourself page's Raids button said \"3 at your level\" below 60. Category buttons now count only what's at your level, as the activity list does, and say \"3 above your level\" when that's all there is." },
+				{ "The status line keeps time.", "\"Searched 3m ago\" and listings' ages update every 15 seconds while the window's open, as they were meant to; they only changed when something else redrew it." },
+				{ "Other languages start on Dungeons.", "A new character opens on the Dungeons category in every language, not only English." },
+				{ "Lighter in raids.", "Raid roster updates come by the dozen; Seeker now handles each burst once, and does nothing for them while its window is closed." },
+				{ "Raid-sized posts in chat.", "\"LF15M Hyjal\" is read as a group needing 15; counts over nine were missed." },
+				{ "Forever's raids by their map.", "Hyjal Summit and The Barrow Deeps are known by their map IDs, so their distances and lockouts work in every language." },
+			} },
+		},
+	},
+	{
 		version = "1.3.1",
 		date = "9 December 2026",
 		sections = {

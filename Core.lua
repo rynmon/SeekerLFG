@@ -73,6 +73,7 @@ local defaults = {
         hideWords = "",      -- comma-separated: hide listings whose title or note has any of these
         greyOutsidePick = false, -- keep listings outside the picked activities, greyed (as the game does)
         greySaved = true,    -- grey out groups for raids and dungeons you're already saved to
+        hideSaved = false,   -- hide those groups altogether instead
     },
     who = {                  -- the Who page's filters and sort, kept between sessions
         classesFiltered = {}, -- classID -> true: left out
@@ -203,9 +204,9 @@ function ns.GetActivity(id)
     if not id then return nil end
     local a = activityCache[id]
     if a == nil then
-        a = (LFG.GetActivityInfoTable and LFG.GetActivityInfoTable(id)) or false
-        activityCache[id] = a
-        if a and ns.LearnRaid then ns.LearnRaid(a) end
+        -- Only what the game answered is kept: asked too early (logging in), it's asked again.
+        a = LFG.GetActivityInfoTable and LFG.GetActivityInfoTable(id)
+        if a then activityCache[id] = a end
     end
     return a or nil
 end
@@ -449,6 +450,9 @@ local INSTANCE_CONTINENT = {
     [3039] = EASTERN,  -- Krol'dok Stronghold
     [2998] = EASTERN,  -- Excavation Site: Wetlands
     [3065] = EASTERN,  -- Hall of Thanes
+    -- Forever's own raids.
+    [2981] = KALIMDOR, -- Hyjal Summit
+    [3052] = KALIMDOR, -- The Barrow Deeps
 }
 
 -- Fallback for activities without a known map ID: English names (lowercase, substring).
@@ -563,12 +567,11 @@ end
 -- Every dungeon and raid, by its name in your language (from the game's own instance names),
 -- with its continent and whether it's a raid, so a zone can be told to be an instance even when
 -- nobody listed for it.
-local RAID_MAPS = { [249] = true, [509] = true, [531] = true, [409] = true, [469] = true, [309] = true, [533] = true }
+local RAID_MAPS = { [249] = true, [509] = true, [531] = true, [409] = true, [469] = true, [309] = true, [533] = true,
+    [2981] = true, [3052] = true }
 local function BareName(s) return ((s or ""):lower():gsub("^the ", ""):gsub("%s*%b()", "")) end
 local instances
 local function BuildInstances()
-    -- Seeing each raid's activity teaches LearnRaid (below) the ones the tables don't have.
-    for _, id in ipairs(LFG.GetAvailableActivities and LFG.GetAvailableActivities(RAID_CATEGORY) or {}) do ns.GetActivity(id) end
     instances = {}
     if not GetRealZoneText then return end
     for mapID, key in pairs(INSTANCE_CONTINENT) do
@@ -671,29 +674,10 @@ local ENTRANCE_ZONES = {
     [3039] = { 2548 }, -- Krol'dok Stronghold: Riverglades
     [2998] = { 1437 }, -- Excavation Site: Wetlands
     [3065] = { 1455 }, -- Hall of Thanes: Ironforge
+    -- Forever's own raids.
+    [2981] = { 2482 },       -- Hyjal Summit: Mount Hyjal
+    [3052] = { 2482, 1452 }, -- The Barrow Deeps: Mount Hyjal, and Winterspring
 }
-
--- Forever's own raids, opening 9 December 2026. Their map IDs weren't in the game's data when this
--- was written, so each is recognised by its activity: by its English name, or in other languages by
--- its size (a map newer than every other raid's, in the Raids category).
-local NEW_RAIDS = {
-    { name = "barrow deeps", size = 10, zones = { 2482, 1452 } }, -- Mount Hyjal, and Winterspring
-    { name = "hyjal summit", size = 20, zones = { 2482 } },       -- Mount Hyjal
-}
-local FIRST_FOREVER_MAP = 2959
-function ns.LearnRaid(a)
-    local map = a.mapID
-    if a.categoryID ~= RAID_CATEGORY or not map or map == 0 or INSTANCE_CONTINENT[map] then return end
-    local name = (a.fullName or ""):lower()
-    local english = (GetLocale and GetLocale() or "enUS"):sub(1, 2) == "en"
-    for _, raid in ipairs(NEW_RAIDS) do
-        if name:find(raid.name, 1, true) or (not english and map >= FIRST_FOREVER_MAP and a.maxNumPlayers == raid.size) then
-            INSTANCE_CONTINENT[map], RAID_MAPS[map], ENTRANCE_ZONES[map] = KALIMDOR, true, raid.zones
-            instances = nil -- worked out again, with this one
-            return
-        end
-    end
-end
 
 -- Onyxia's Lair lets you in only with the Drakefire Amulet in your bags. Its name when this
 -- activity needs it and you haven't got it, else nil.
@@ -1129,7 +1113,8 @@ ns.newlyFull = {} -- activityID -> true, marked "new" in the activity menu until
 local function DungeonCategory()
     local cats = ns.GetCategories()
     for _, c in ipairs(cats) do
-        if c.name:lower():find("dungeon") then return c.id end
+        -- The game's Dungeons category is 2; the name is a fallback (English only).
+        if c.id == 2 or (c.name or ""):lower():find("dungeon") then return c.id end
     end
     return ns.db.categoryID or (cats[1] and cats[1].id)
 end
@@ -1439,6 +1424,7 @@ local function Passes(e, f)
         -- Saved to every activity it's listed for: you couldn't go in with them. Marked, and with
         -- that option on, greyed out at the bottom.
         e.savedLocks, e.savedAll = ns.EntryLocks(e)
+        if e.savedAll and f.hideSaved then return false end
         if e.savedAll and f.greySaved then e.lockedOut = true end
         local open = e.maxPlayers - e.numMembers
         if f.hideFull and open <= 0 then return false end
@@ -1743,13 +1729,19 @@ function ns.EntranceZoneName(activityID)
 end
 
 -- The highest level in your party (just you when you're alone).
+-- Kept for the frame it was worked out in: a redraw asks for it once per listing and activity,
+-- and in a raid that's 40 units each time.
+local maxLevelAt, maxLevel
 function ns.MyGroupMaxLevel()
+    local now = GetTime()
+    if maxLevelAt == now then return maxLevel end
     local best = 0
     for _, unit in ipairs(ns.MyGroupUnits()) do
         local l = UnitLevel(unit)
         if l and l > best then best = l end
     end
-    return best > 0 and best or nil
+    maxLevelAt, maxLevel = now, best > 0 and best or nil
+    return maxLevel
 end
 
 function ns.BuildMyGroupEntry()
@@ -1928,11 +1920,13 @@ function ns.RememberLocation(name, zone, source, level, classFile)
             if now - l.time > FORGET_AFTER then locations[k] = nil end
         end
     end
-    local old = locations[key]
-    locations[key] = {
-        zone = zone, time = GetTime(), source = source,
-        level = level or (old and old.level), classFile = classFile or (old and old.classFile),
-    }
+    local l = locations[key]
+    if not l then
+        l = {}
+        locations[key] = l
+    end
+    l.zone, l.time, l.source = zone, now, source
+    l.level, l.classFile = level or l.level, classFile or l.classFile
 end
 
 -- What Seeker knows about a player from any source, recent or not: { zone, time, level, classFile }.

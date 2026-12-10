@@ -161,14 +161,14 @@ local function FindIntent(t)
     for _, w in ipairs({ "wts", "wtb", "selling", "buying", "wtt" }) do
         if Has(t, w) then return nil end -- trading, not grouping
     end
-    if Has(t, "lfm") or t:find(" lf%dm ") then return "lfm" end
+    if Has(t, "lfm") or t:find(" lf%d+m ") then return "lfm" end
     if Has(t, "lfg") or t:find(" looking for group ", 1, true) or t:find(" lf group ", 1, true)
         or t:find(" lf grp ", 1, true) or t:find(" need group ", 1, true) or t:find(" need grp ", 1, true) then
         return "lfg"
     end
     -- "LF tank", "LF MC tank": a role asked for is a group's need, unless it's offered
     -- ("LF DM as tank", "LF DM, I'm a healer").
-    if Has(t, "lf") or t:find(" lf%d ") then
+    if Has(t, "lf") or t:find(" lf%d+ ") then
         for _, words in pairs(ROLE_WORDS) do
             for _, w in ipairs(words) do
                 if Has(t, w) then
@@ -178,7 +178,7 @@ local function FindIntent(t)
             end
         end
     end
-    if t:find(" lf %d ") or Has(t, "need") then return "lfm" end
+    if t:find(" lf %d+ ") or Has(t, "need") then return "lfm" end
     if Has(t, "lf") then return "lfg" end
     return nil
 end
@@ -195,7 +195,7 @@ end
 
 -- "lf2m" or "lf 2": how many they still need.
 local function FindNeedCount(t)
-    local n = t:match(" lf(%d)m ") or t:match(" lf (%d) ")
+    local n = t:match(" lf(%d+)m ") or t:match(" lf (%d+) ") -- raids need more than nine ("lf15m")
     return n and tonumber(n)
 end
 

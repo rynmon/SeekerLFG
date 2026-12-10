@@ -20,6 +20,7 @@ local LFG = C_LFGList or {}
 local XPFor -- defined with the listing warnings
 local BuildPreview, UpdatePreview -- the listing preview card
 local ROW_H = 22 -- the game's own activity row spacing
+local PICK_LINES = 6 -- lines in the What you've picked panel
 
 -- A native font object with its own colour (a reused row may have been coloured before).
 local function NativeFont(fs, name)
@@ -348,16 +349,37 @@ end
 function ns.LastListing()
     local last = SeekerLFGCharDB and SeekerLFGCharDB.lastListing
     if not (last and last.activityIDs) then return nil end
-    local ids = {}
+    local ids, available = {}, {}
+    local allLevels = ns.IgnoringLevelRanges()
     for _, id in ipairs(last.activityIDs) do
         local a = ns.GetActivity(id)
-        if a and a.categoryID and tContains(ns.GetFilteredActivities(a.categoryID) or {}, id) then
+        local cat = a and a.categoryID
+        if cat and not available[cat] then
+            available[cat] = {}
+            for _, aid in ipairs(ns.GetFilteredActivities(cat) or {}) do available[cat][aid] = true end
+        end
+        -- Not ones above your level (the game offers raids at every level), unless you show all
+        -- level ranges.
+        if cat and available[cat][id] and (allLevels or ns.ActivityXPClass(id) ~= "above") then
             ids[#ids + 1] = id
             if #ids >= MaxActivities() then break end
         end
     end
     if #ids == 0 then return nil end
     return last, ids
+end
+
+-- The key you're missing when every activity of your last listing needs one (Onyxia's Lair and
+-- the Drakefire Amulet): listing again would find a group you can't go in with. Else nil.
+function ns.RelistMissingKey()
+    local _, ids = ns.LastListing()
+    if not ids then return nil end
+    local key
+    for _, id in ipairs(ids) do
+        key = ns.MissingKey(id)
+        if not key then return nil end
+    end
+    return key
 end
 
 -- What it was for, in words: "Maraudon", or "3 activities".
@@ -380,6 +402,11 @@ function ns.Relist()
     local last, ids = ns.LastListing()
     if not last then
         ns.Print(T["Nothing to list again yet: list once, and Seeker remembers it."])
+        return
+    end
+    local key = ns.RelistMissingKey()
+    if key then
+        ns.Print((T["You need the %s in your bags to get in."]):format(key))
         return
     end
     local a = ns.GetActivity(ids[1])
@@ -412,6 +439,121 @@ function ns.Relist()
     ns.Print((T["Listed again for %s."]):format(ns.LastListingText() or "?"))
 end
 
+---------------------------------------------------------------------------
+-- Post in LFG chat: your listing as a chat post, for players who look in the LookingForGroup
+-- channel rather than the group finder. One post per click, as the game only lets addons post
+-- to channels when you click or type.
+---------------------------------------------------------------------------
+local POST_GAP = 60       -- seconds between posts, so it isn't spam
+local POST_REMIND = 300   -- seconds after a post to suggest another
+local lastPost
+
+-- The LookingForGroup channel's number, if you're in it.
+local function LFGChannel()
+    if not GetChannelList then return nil end
+    local list = { GetChannelList() } -- id, name, disabled; id, name, disabled; ...
+    for i = 1, #list, 3 do
+        local name = list[i + 1]
+        if type(name) == "string" and name:lower():find("lookingforgroup", 1, true) then return list[i] end
+    end
+    return nil
+end
+
+-- What you'd post: "LF3M Hyjal Summit, need 1 tank, 2 heal" for a group, "LFG Hyjal Summit:
+-- 60 Priest, heal" alone. Nil, and why, when there's nothing to post.
+function ns.ChatPostText()
+    local entry = ns.HasListing() and ns.GetListing()
+    local ids = entry and entry.activityIDs or {}
+    if #ids == 0 then return nil, T["List yourself first: the post says what you're listed for."] end
+    local names = {}
+    for i = 1, math.min(3, #ids) do names[i] = ns.GetActivityName(ids[i]) end
+    local what = table.concat(names, " / ") .. (#ids > 3 and (" +%d"):format(#ids - 3) or "")
+    local text
+    if IsInGroup() then
+        local seats, open = ns.OpenSeats()
+        if open <= 0 then return nil, T["Your group is full."] end
+        -- Tanks and healers first; DPS for the seats left, so the counts add up to the LF number.
+        local need, left = {}, open
+        for _, r in ipairs({ { "tank", "tank" }, { "healer", "heal" }, { "dps", "dps" } }) do
+            local n = math.min(left, seats[r[1]] or 0)
+            if n > 0 then need[#need + 1] = n .. " " .. r[2] end
+            left = left - n
+        end
+        text = ("LF%dM %s"):format(open, what) .. (#need > 0 and (", need " .. table.concat(need, ", ")) or "")
+    else
+        local roles, words = ns.MyListedRoles() or {}, {}
+        if roles.tank then words[#words + 1] = "tank" end
+        if roles.healer then words[#words + 1] = "heal" end
+        if roles.dps then words[#words + 1] = "dps" end
+        text = ("LFG %s: %d %s"):format(what, UnitLevel("player") or 0, UnitClass("player") or "")
+            .. (#words > 0 and (", " .. table.concat(words, "/")) or "")
+    end
+    return text:sub(1, 255)
+end
+
+-- Seconds since you last posted, or nil.
+function ns.LastChatPost()
+    return lastPost and (GetTime() - lastPost) or nil
+end
+
+function ns.PostToChat()
+    local text, why = ns.ChatPostText()
+    if not text then ns.Print(why) return end
+    local since = ns.LastChatPost()
+    if since and since < POST_GAP then
+        ns.Print((T["You posted %ds ago. Give it a minute between posts, so it isn't spam."]):format(math.floor(since)))
+        return
+    end
+    local channel = LFGChannel()
+    if not channel then
+        ns.Print(T["You're not in the LookingForGroup channel. Type /join LookingForGroup, then post again."])
+        return
+    end
+    local ok, err = pcall(SendChatMessage, text, "CHANNEL", nil, channel)
+    if not ok then
+        ns.Print(T["Couldn't post: "] .. tostring(err))
+        return
+    end
+    local posted = GetTime()
+    lastPost = posted
+    C_Timer.After(POST_REMIND, function()
+        if lastPost ~= posted or not ns.HasListing() or not ns.ChatPostText() then return end
+        ns.Print(T["Still looking? Post in LFG chat again from the List yourself page, or type /seeker post."])
+    end)
+    if ns.RefreshListingPage then ns.RefreshListingPage() end
+end
+
+-- Your raid by class: "|A:classicon-warrior|a 4  |A:classicon-priest|a 3 ...", most first,
+-- and the names in each class for a tooltip. Nil when you're not in a raid.
+function ns.RaidMakeup()
+    if not (IsInRaid and IsInRaid()) then return nil end
+    local U = ns.UI
+    local count, names, order = {}, {}, {}
+    for _, unit in ipairs(ns.MyGroupUnits()) do
+        local _, cls = UnitClass(unit)
+        local name = UnitName(unit)
+        -- The game can hide who's who from addons mid-fight: leave those out rather than error.
+        if cls and not ns.IsSecret(cls, name) then
+            if not count[cls] then count[cls], names[cls], order[#order + 1] = 0, {}, cls end
+            count[cls] = count[cls] + 1
+            names[cls][#names[cls] + 1] = name or "?"
+        end
+    end
+    if #order == 0 then return nil end
+    table.sort(order, function(a, b)
+        if count[a] ~= count[b] then return count[a] > count[b] end
+        return a < b
+    end)
+    local bits = {}
+    for _, cls in ipairs(order) do
+        local hex = U.Hex(U.ClassColor(cls))
+        local icon = U.HasAtlas("classicon-" .. cls:lower()) and ("|A:classicon-%s:14:14|a"):format(cls:lower())
+            or (hex .. U.ClassName(cls):sub(1, 3) .. "|r")
+        bits[#bits + 1] = icon .. " " .. hex .. count[cls] .. "|r"
+    end
+    return table.concat(bits, "  "), order, count, names
+end
+
 function ns.RemoveListing()
     if not ns.HasListing() then return end
     ns.pendingListingUpdate = true
@@ -437,31 +579,62 @@ XPFor = function(activityID)
     return "none"
 end
 
--- Things worth knowing before you post (never blockers): activities you'd get no XP from, and
--- instances you're already saved to.
-function L.Warnings()
-    local noXP, saved, key = {}, {}, nil
-    for id, on in pairs(L.selected) do
-        if on then
-            key = key or ns.MissingKey(id)
-            if XPFor(id) == "none" and not ns.IsRaidActivity(id) then noXP[#noXP + 1] = ns.GetActivityName(id) end
-            local done, total = InstanceLock(id)
-            if done then saved[#saved + 1] = ("%s (%d/%d)"):format(ns.GetActivityName(id), done, total) end
+-- What you've picked, one line each for the panel under the preview: where its entrance is and
+-- how far, what it gives you in XP, and what's in the way (saved to it, a key you haven't got).
+-- Lowest level first. Returns the lines, how many have something in the way, and for each line
+-- its activity and whether it does ({ id, problem }).
+function L.PickLines()
+    local U = ns.UI
+    local ids = SelectedList()
+    table.sort(ids, function(x, y)
+        local lx, ly = ns.GetActivityRange(x) or 0, ns.GetActivityRange(y) or 0
+        if lx ~= ly then return lx < ly end
+        return ns.GetActivityName(x) < ns.GetActivityName(y)
+    end)
+    local here = GetRealZoneText and GetRealZoneText() or ""
+    local lines, problems, items = {}, 0, {}
+    for _, id in ipairs(ids) do
+        local bits, problem = { "|cffffffff" .. ns.GetActivityName(id) .. "|r" }, false
+        local status = ns.ZoneStatus(here, { id })
+        local entrance = ns.EntranceZoneName(id)
+        if status == "in" then
+            bits[#bits + 1] = "|cff55ff55" .. T["you're inside"] .. "|r"
+        elseif entrance then
+            local hops = ns.ZoneHops(here, { id })
+            if hops then
+                bits[#bits + 1] = U.HopsText(entrance, hops)
+            elseif status == "far" then
+                bits[#bits + 1] = "|cffff6a33" .. entrance .. " (" .. T["another continent"] .. ")|r"
+            else
+                bits[#bits + 1] = "|cffd0d0d0" .. entrance .. "|r"
+            end
         end
+        if ns.ActivityXPClass(id) == "above" then
+            bits[#bits + 1] = "|cffff9933" .. T["above your level"] .. "|r"
+        elseif not ns.IsRaidActivity(id) then
+            local xp = XPFor(id)
+            if xp == "safe" then bits[#bits + 1] = "|cff55ff55" .. T["full XP"] .. "|r"
+            elseif xp == "partial" then bits[#bits + 1] = "|cffffd133" .. T["some XP"] .. "|r"
+            elseif xp == "none" then
+                bits[#bits + 1] = "|cffff4d4d" .. (IsInGroup() and T["no XP for your party"] or T["no XP for you"]) .. "|r"
+                problem = true
+            end
+        end
+        local done, total = InstanceLock(id)
+        if done then
+            bits[#bits + 1] = (T["|cffff7755saved, %d/%d bosses|r"]):format(done, total)
+            problem = true
+        end
+        local key = ns.MissingKey(id)
+        if key then
+            bits[#bits + 1] = (T["|cffff4d4dneeds the %s|r"]):format(key)
+            problem = true
+        end
+        lines[#lines + 1] = table.concat(bits, " |cff666666·|r ")
+        items[#items + 1] = { id = id, problem = problem }
+        if problem then problems = problems + 1 end
     end
-    table.sort(noXP)
-    table.sort(saved)
-    local lines = {}
-    local function List(t)
-        if #t > 3 then return table.concat(t, ", ", 1, 3) .. (T[" and %d more"]):format(#t - 3) end
-        return table.concat(t, ", ")
-    end
-    if #noXP > 0 then
-        lines[#lines + 1] = (IsInGroup() and T["No XP for your party in: "] or T["No XP for you in: "]) .. List(noXP)
-    end
-    if #saved > 0 then lines[#lines + 1] = T["You're saved to: "] .. List(saved) end
-    if key then lines[#lines + 1] = (T["Onyxia's Lair needs the %s in your bags"]):format(key) end
-    return table.concat(lines, ".  ")
+    return lines, problems, items
 end
 
 
@@ -683,6 +856,52 @@ local function ClearSearch()
     end
 end
 
+-- Untick these activities (from the What you've picked panel).
+local function Untick(ids)
+    for _, id in ipairs(ids) do
+        if L.selected[id] then L.selected[id] = false end
+    end
+    SetDirty(ns.HasListing() or AnySelected())
+end
+
+-- Scroll the activity list to this one, clearing a search that hides it and opening its heading
+-- if it's folded, and light its row for a moment.
+local showToken
+local function ShowActivity(id)
+    if not (actView and actView:IsShown()) then return end
+    local function Find()
+        Flatten()
+        for i, item in ipairs(list) do
+            if item.activityID == id then return i end
+        end
+    end
+    local at = Find()
+    if not at and search ~= "" then
+        ClearSearch()
+        at = Find()
+    end
+    if not at then
+        for _, item in ipairs(list) do
+            if item.group and tContains(item.group.activities, id) then L.collapsed[item.group.groupID] = false end
+        end
+        at = Find()
+    end
+    if not at then return end
+    local visible = math.max(1, math.floor(actView.listArea:GetHeight() / ROW_H))
+    scroll = math.max(0, at - math.floor(visible / 2))
+    RenderActivities()
+    showToken = (showToken or 0) + 1
+    local token = showToken
+    for _, row in ipairs(rows) do
+        row:UnlockHighlight()
+        if row:IsShown() and row.item and row.item.activityID == id then row:LockHighlight() end
+    end
+    C_Timer.After(1.2, function()
+        if showToken ~= token then return end -- a later click has its own
+        for _, row in ipairs(rows) do row:UnlockHighlight() end
+    end)
+end
+
 ---------------------------------------------------------------------------
 -- The game's comment box, shown in our page. The game reads the listing's description from its
 -- own box (and only accepts text you type there), so we borrow that box rather than copy it.
@@ -870,11 +1089,16 @@ function ns.RefreshListingPage(filtersChanged)
     end
     -- List again: your last listing, top right, while you're not listed.
     local again = not listed and canEdit and ns.LastListingText()
+    local missingKey = again and ns.RelistMissingKey()
     if again then
         page.relist:SetText((T["List again: %s"]):format(again))
         page.relist:SetWidth(math.min(260, math.max(140, page.relist:GetTextWidth() + 32)))
     end
     page.relist:SetShown(again and true or false)
+    if again then
+        page.relist:SetEnabled(not missingKey)
+        page.relist.missingKey = missingKey
+    end
 
     -- Which view: locked (not the leader), categories, or activities.
     catView:Hide()
@@ -895,9 +1119,10 @@ function ns.RefreshListingPage(filtersChanged)
         lockedView.activities:SetText(table.concat(lines, "\n"))
     elseif not L.categoryID then
         catView:Show()
-        local cats = {}
+        local cats, acts = {}, {}
         for _, id in ipairs(LFG.GetAvailableCategories and LFG.GetAvailableCategories() or {}) do
-            if #ns.GetFilteredActivities(id) > 0 then cats[#cats + 1] = id end
+            acts[id] = ns.GetFilteredActivities(id)
+            if #acts[id] > 0 then cats[#cats + 1] = id end
         end
         local raidsWhen = #cats > 0 and not tContains(cats, RAIDS) and L.RaidsWhen() or nil
         if raidsWhen then table.insert(cats, cats[1] == 2 and 2 or 1, RAIDS) end -- after Dungeons
@@ -924,13 +1149,23 @@ function ns.RefreshListingPage(filtersChanged)
             elseif info and info.autoChooseActivity then
                 b.sub:SetText(T["Anything else: you describe it"])
             else
-                local acts = ns.GetFilteredActivities(id)
-                local full = 0
-                for _, aid in ipairs(acts) do
-                    if ns.ActivityXPClass(aid) == "full" then full = full + 1 end
+                -- Counted as the activity list sorts them, so ones it puts above your level aren't
+                -- "at your level" here (the game offers raids at every level).
+                local here, above, full, saved = 0, 0, 0, 0
+                for _, aid in ipairs(acts[id] or {}) do
+                    local class = ns.ActivityXPClass(aid)
+                    if class == "above" then above = above + 1 else here = here + 1 end
+                    if class == "full" then full = full + 1 end
+                    if InstanceLock(aid) then saved = saved + 1 end
                 end
-                b.sub:SetText((T["%d at your level%s"]):format(#acts,
-                    full > 0 and (T["  |cff55ff55%d with full XP|r"]):format(full) or ""))
+                -- And how many you're saved to this week (a boss down), as their rows mark them.
+                local savedText = saved > 0 and (T["  |cffff7755%d saved|r"]):format(saved) or ""
+                if here == 0 and above > 0 then
+                    b.sub:SetText((T["%d above your level"]):format(above) .. savedText)
+                else
+                    b.sub:SetText((T["%d at your level%s"]):format(here,
+                        full > 0 and (T["  |cff55ff55%d with full XP|r"]):format(full) or "") .. savedText)
+                end
             end
             local atlas = CATEGORY_ATLAS[id] or "groupfinder-button-questing"
             if U.HasAtlas(atlas) then b.art:SetAtlas(atlas) b.art:Show() else b.art:Hide() end
@@ -977,10 +1212,55 @@ function ns.RefreshListingPage(filtersChanged)
     UpdatePreview()
     details.npf:SetChecked(L.newPlayerFriendly and true or false)
     details.npf:SetEnabled(canEdit)
+    -- Post in LFG chat: while you're listed.
+    details.chatPost:SetShown(listed)
+    if listed then
+        local since = ns.LastChatPost()
+        details.chatPost:SetText(since and (T["Posted %s ago"]):format(U.FormatAge(since)) or T["Post in LFG chat"])
+    end
+    -- In a raid, your raid by class under the preview.
+    local makeup = ns.RaidMakeup()
+    details.note:SetText(makeup and (T["Your raid: "] .. makeup) or "")
+    details.note:SetShown(makeup and true or false)
+    details.picksLabel:ClearAllPoints()
+    details.picksLabel:SetPoint("TOPLEFT", makeup and details.note or details.preview, "BOTTOMLEFT", makeup and 0 or 3, -12)
+    -- What you've picked: a line each, with an x to untick it; Clear, and Untick the ones to check.
+    local lines, problems, items = L.PickLines()
+    local info = L.categoryID and ns.GetCategoryInfo(L.categoryID)
+    details.picksLabel:SetText(#lines > 0 and (T["What you've picked (%d)"]):format(#lines) or T["What you've picked"])
+    details.picks.all = lines
+    details.picks:SetShown(#lines == 0)
+    local more = #lines > PICK_LINES
+    for i, row in ipairs(details.pickRows) do
+        local text, item = lines[i], items[i]
+        if more and i == PICK_LINES then
+            text, item = "|cff999999" .. (T["and %d more: point here for all"]):format(#lines - PICK_LINES + 1) .. "|r", nil
+        end
+        row.text:SetText(text or "")
+        row.full, row.id = lines[i], item and item.id
+        row.remove:SetShown(item ~= nil and canEdit)
+        row:SetShown(text ~= nil)
+    end
+    details.picksClear:SetShown(#lines > 0 and canEdit)
+    local toCheck = {}
+    for _, item in ipairs(items) do if item.problem then toCheck[#toCheck + 1] = item.id end end
+    details.picksFix.ids = toCheck
+    details.picksFix:SetShown(#toCheck > 0 and canEdit)
+    if #toCheck > 0 then
+        details.picksFix.text:SetText(#toCheck == 1 and T["Untick 1 to check"] or (T["Untick %d to check"]):format(#toCheck))
+        details.picksFix:SetWidth(details.picksFix.text:GetStringWidth() + 4)
+    end
+    if #lines == 0 then
+        details.picks:SetText("|cff808080" .. (info and info.autoChooseActivity
+            and T["Say what you're doing in the description: this category needs one."]
+            or T["Tick what you're listing for. Each shows here with how far its entrance is from you, what it gives you in XP, and anything in the way (a lockout, a missing key)."]) .. "|r")
+    end
 
     -- Buttons (Post / Back-or-Delist), as the game words them.
     local post = page.post
-    if listed then
+    if listed and not AnySelected() then
+        post:SetText(LFG_LIST_UNLIST or T["Delist"]) -- posting with nothing ticked takes the listing down
+    elseif listed then
         post:SetText(LFG_POST_GROUP_UPDATE or T["Update"])
     elseif inGroup then
         post:SetText(LFG_POST_GROUP_PARTY or T["List group"])
@@ -993,9 +1273,7 @@ function ns.RefreshListingPage(filtersChanged)
         page.error:SetTextColor(1, 0.4, 0.4)
         page.error:SetText(blocker)
     else
-        -- Not a blocker, just worth knowing before you post: no XP, or already saved.
-        page.error:SetTextColor(1, 0.82, 0.2)
-        page.error:SetText(L.Warnings())
+        page.error:SetText("") -- what's worth knowing (no XP, saved, a key) is in the panel on the right
     end
     page.back:SetText(listed and (LFG_LIST_UNLIST or T["Delist"]) or (BACK or T["Back"]))
     page.back:SetEnabled(listed and canEdit or (not listed and L.categoryID ~= nil))
@@ -1023,9 +1301,13 @@ function ns.BuildListingPage(f, p)
         PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
         ns.Relist()
     end)
+    page.relist:SetMotionScriptsWhileDisabled(true)
     page.relist:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:SetText(T["List again"], 1, 1, 1)
+        if self.missingKey then
+            GameTooltip:AddLine((T["You need the %s in your bags to get in."]):format(self.missingKey), 1, 0.3, 0.3, true)
+        end
         local last, ids = ns.LastListing()
         if ids then
             for _, id in ipairs(ids) do GameTooltip:AddLine(ns.GetActivityName(id), 0.6, 1, 0.6) end
@@ -1195,12 +1477,13 @@ function ns.BuildListingPage(f, p)
         return fs
     end
 
+    -- Playstyle and voice chat side by side, each label above its dropdown.
+    local HALF, DD_W = 206, 196
     details.playstyleRow = CreateFrame("Frame", nil, details)
     details.playstyleRow:SetPoint("TOPLEFT", 0, 0)
-    details.playstyleRow:SetPoint("TOPRIGHT", 0, 0)
-    details.playstyleRow:SetHeight(44)
-    Label(PLAYSTYLE or T["Playstyle"], -20, details.playstyleRow)
-    details.playstyleDD = U.Dropdown(details.playstyleRow, 220, function(root)
+    details.playstyleRow:SetSize(HALF, 56)
+    Label(PLAYSTYLE or T["Playstyle"], -12, details.playstyleRow)
+    details.playstyleDD = U.Dropdown(details.playstyleRow, DD_W, function(root)
         if not HasPlaystyles() then return end
         for _, key in ipairs({ "Learning", "FunRelaxed", "FunSerious", "Expert" }) do
             local value = Enum.LFGEntryGeneralPlaystyle[key]
@@ -1215,7 +1498,7 @@ function ns.BuildListingPage(f, p)
         if L.playstyle and HasPlaystyles() then return GetGeneralPlaystyleString(L.playstyle) end
         return "|cff999999" .. (GROUP_FINDER_PLAYSTYLE_REQUIRED or T["Pick a playstyle"]) .. "|r"
     end)
-    details.playstyleDD:SetPoint("TOPLEFT", DX + LBL_W, -14)
+    details.playstyleDD:SetPoint("TOPLEFT", DX, -30)
     if details.playstyleDD.SetMotionScriptsWhileDisabled then details.playstyleDD:SetMotionScriptsWhileDisabled(true) end
     details.playstyleDD:HookScript("OnEnter", function(self)
         if not ns.HasListing() then return end
@@ -1230,11 +1513,10 @@ function ns.BuildListingPage(f, p)
     end
 
     details.voiceRow = CreateFrame("Frame", nil, details)
-    details.voiceRow:SetPoint("TOPLEFT", 0, -44)
-    details.voiceRow:SetPoint("TOPRIGHT", 0, -44)
-    details.voiceRow:SetHeight(44)
-    Label(VOICE_CHAT or T["Voice chat"], -20, details.voiceRow)
-    details.voiceDD = U.Dropdown(details.voiceRow, 220, function(root)
+    details.voiceRow:SetPoint("TOPLEFT", HALF, 0)
+    details.voiceRow:SetSize(HALF, 56)
+    Label(VOICE_CHAT or T["Voice chat"], -12, details.voiceRow)
+    details.voiceDD = U.Dropdown(details.voiceRow, DD_W, function(root)
         if not HasVoiceModes() then return end
         local discord = C_Discord and C_Discord.IsVoiceEnabled and C_Discord.IsVoiceEnabled()
         for _, key in ipairs({ "None", "Discord", "Legacy", "Custom" }) do
@@ -1247,13 +1529,13 @@ function ns.BuildListingPage(f, p)
             end
         end
     end, function() return VoiceLabels()[L.voiceMode] or (VOICE_CHAT_MODE_NONE or T["None"]) end)
-    details.voiceDD:SetPoint("TOPLEFT", DX + LBL_W, -14)
+    details.voiceDD:SetPoint("TOPLEFT", DX, -30)
 
-    Label(DESCRIPTION or T["Description"], -104)
+    Label(DESCRIPTION or T["Description"], -70)
     details.commentHolder = CreateFrame("Frame", nil, details)
-    details.commentHolder:SetPoint("TOPLEFT", DX, -126)
-    details.commentHolder:SetPoint("TOPRIGHT", -DX, -126)
-    details.commentHolder:SetHeight(92)
+    details.commentHolder:SetPoint("TOPLEFT", DX, -88)
+    details.commentHolder:SetPoint("TOPRIGHT", -DX, -88)
+    details.commentHolder:SetHeight(80)
     details.commentMissing = U.Text(details.commentHolder, "GameFontDisable")
     details.commentMissing:SetPoint("TOPLEFT", 4, -8)
     details.commentMissing:SetPoint("RIGHT", -4, 0)
@@ -1261,9 +1543,9 @@ function ns.BuildListingPage(f, p)
     details.commentMissing:SetText(T["The game's description box couldn't be loaded (it loads once you're out of combat). You can list without a description meanwhile."])
 
     -- Roles: your own (solo), or your role in the group plus a role check (leader / assist).
-    Label(LFG_LIST_YOUR_ROLES or T["Your roles"], -238)
+    Label(LFG_LIST_YOUR_ROLES or T["Your roles"], -188)
     details.soloRoles = CreateFrame("Frame", nil, details)
-    details.soloRoles:SetPoint("TOPLEFT", DX + LBL_W, -228)
+    details.soloRoles:SetPoint("TOPLEFT", DX + LBL_W, -178)
     details.soloRoles:SetSize(330, 34)
     local prev
     for _, key in ipairs(U.ROLE_KEYS) do
@@ -1278,7 +1560,7 @@ function ns.BuildListingPage(f, p)
     end
 
     details.groupRoles = CreateFrame("Frame", nil, details)
-    details.groupRoles:SetPoint("TOPLEFT", DX + LBL_W, -228)
+    details.groupRoles:SetPoint("TOPLEFT", DX + LBL_W, -178)
     details.groupRoles:SetSize(330, 34)
     details.roleDD = U.Dropdown(details.groupRoles, 140, function(root)
         local function IsRole(v) return UnitGroupRolesAssigned("player") == v end
@@ -1309,20 +1591,153 @@ function ns.BuildListingPage(f, p)
         SetCVar("lfgNewPlayerFriendly", v and "1" or "0")
         SetDirty(true)
     end, LFG_LIST_NEW_PLAYER_FRIENDLY or T["New player friendly"], T["Mark your listing as welcoming to new players."])
-    details.npf:SetPoint("TOPLEFT", DX - 4, -270)
+    -- On the Description label's row, at the right: its label ends at the column's edge.
+    local npfText = details.npf.Text or details.npf.text
+    local npfW = npfText and npfText:GetStringWidth() or 150
+    details.npf:SetPoint("TOPRIGHT", -(DX + npfW + 2), -64)
 
     -- How other players will see your listing: the Browse list's own card, filled from this page.
     local previewLabel = U.Text(details, "GameFontNormal")
-    previewLabel:SetPoint("TOPLEFT", DX, -312)
+    previewLabel:SetPoint("TOPLEFT", DX, -226)
     previewLabel:SetText(T["How others will see you"])
     details.preview = BuildPreview(details)
-    details.preview:SetPoint("TOPLEFT", DX - 3, -330)
-    details.preview:SetPoint("TOPRIGHT", -DX + 3, -330)
+    details.preview:SetPoint("TOPLEFT", DX - 3, -244)
+    details.preview:SetPoint("TOPRIGHT", -DX + 3, -244)
+    local previewHit = CreateFrame("Frame", nil, details)
+    previewHit:SetAllPoints(previewLabel)
+    previewHit:EnableMouse(true)
+    U.Tooltip(previewHit, T["How others will see you"],
+        T["Listed through the game's own group finder: it shows in the game's window too."])
     local note = U.Text(details, "GameFontDisableSmall")
     note:SetPoint("TOPLEFT", details.preview, "BOTTOMLEFT", 3, -6)
     note:SetPoint("RIGHT", -DX, 0)
     note:SetJustifyH("LEFT")
-    note:SetText(T["Listed through the game's own group finder: it shows in the game's window too."])
+    note:SetWordWrap(false)
+    details.note = note
+    -- In a raid, pointing at it names who's in each class.
+    local noteHit = CreateFrame("Frame", nil, details)
+    noteHit:SetAllPoints(note)
+    noteHit:EnableMouse(true)
+    noteHit:SetScript("OnEnter", function(self)
+        local makeup, order, count, names = ns.RaidMakeup()
+        if not makeup then return end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(T["Your raid by class"], 1, 1, 1)
+        for _, cls in ipairs(order) do
+            local r, g, b = U.ClassColor(cls)
+            GameTooltip:AddDoubleLine(("%s (%d)"):format(U.ClassName(cls), count[cls]), table.concat(names[cls], ", "),
+                r, g, b, 0.85, 0.85, 0.85)
+        end
+        GameTooltip:Show()
+    end)
+    noteHit:SetScript("OnLeave", GameTooltip_Hide)
+
+    details.chatPost = U.RedButton(details, T["Post in LFG chat"], 150, 20, true)
+    details.chatPost:SetPoint("TOPRIGHT", -DX, -220)
+    details.chatPost:SetScript("OnClick", function()
+        PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+        ns.PostToChat()
+    end)
+    details.chatPost:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(T["Post in LFG chat"], 1, 1, 1)
+        local text, why = ns.ChatPostText()
+        if text then GameTooltip:AddLine(text, 0.6, 1, 0.6, true) else GameTooltip:AddLine(why, 1, 0.3, 0.3, true) end
+        GameTooltip:AddLine(T["Posts your listing in the LookingForGroup channel, for players who look there rather than in the group finder. Once a minute at most; /seeker post does it too."], nil, nil, nil, true)
+        GameTooltip:Show()
+    end)
+    details.chatPost:SetScript("OnLeave", GameTooltip_Hide)
+    details.chatPost:Hide()
+
+    -- What you've picked: a line for each ticked activity (L.PickLines).
+    details.picksLabel = U.Text(details, "GameFontNormal")
+    details.picks = U.Text(details, "GameFontHighlightSmall")
+    details.picks:SetPoint("TOPLEFT", details.picksLabel, "BOTTOMLEFT", 0, -6)
+    details.picks:SetPoint("RIGHT", -DX, 0)
+    details.picks:SetJustifyH("LEFT")
+    details.picks:SetJustifyV("TOP")
+    details.picks:SetSpacing(3)
+    -- A row per activity, one line each (cut short if long; its tooltip has it all): click it to
+    -- find it in the list, or its x to untick it.
+    local function AllTooltip(owner)
+        GameTooltip:SetOwner(owner, "ANCHOR_TOP")
+        GameTooltip:SetText(T["What you've picked"], 1, 1, 1)
+        for _, line in ipairs(details.picks.all or {}) do GameTooltip:AddLine(line, 1, 1, 1) end
+        GameTooltip:Show()
+    end
+    details.pickRows = {}
+    for i = 1, PICK_LINES do
+        local row = CreateFrame("Button", nil, details)
+        row:SetHeight(16)
+        row:SetPoint("TOPLEFT", i == 1 and details.picksLabel or details.pickRows[i - 1], "BOTTOMLEFT", 0, i == 1 and -4 or -1)
+        row:SetPoint("RIGHT", -DX, 0)
+        row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+        row.remove = CreateFrame("Button", nil, row)
+        row.remove:SetSize(14, 14)
+        row.remove:SetPoint("LEFT", 0, 0)
+        if U.HasAtlas("common-search-clearbutton") then
+            row.remove:SetNormalAtlas("common-search-clearbutton")
+            row.remove:SetHighlightAtlas("common-search-clearbutton", "ADD")
+        else
+            row.remove:SetNormalTexture("Interface\\Buttons\\UI-StopButton")
+            row.remove:SetHighlightTexture("Interface\\Buttons\\UI-StopButton", "ADD")
+        end
+        row.remove:SetScript("OnClick", function()
+            PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_OFF)
+            if row.id then Untick({ row.id }) end
+        end)
+        U.Tooltip(row.remove, T["Untick"], T["Take it off what you're listing for."])
+        row.text = U.Text(row, "GameFontHighlightSmall")
+        row.text:SetPoint("LEFT", 18, 0)
+        row.text:SetPoint("RIGHT", 0, 0)
+        row.text:SetJustifyH("LEFT")
+        row.text:SetWordWrap(false)
+        row:SetScript("OnClick", function(self)
+            if self.id then
+                PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+                ShowActivity(self.id)
+            end
+        end)
+        row:SetScript("OnEnter", function(self)
+            if not self.id then AllTooltip(self) return end
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText(self.full or "", 1, 1, 1, 1, true)
+            GameTooltip:AddLine(T["Click to find it in the list."], 0.6, 0.6, 0.6)
+            GameTooltip:Show()
+        end)
+        row:SetScript("OnLeave", GameTooltip_Hide)
+        details.pickRows[i] = row
+    end
+
+    -- On the heading's row, at the right: Clear, and Untick the ones to check.
+    local function TextButton(text, r, g, b)
+        local btn = CreateFrame("Button", nil, details)
+        btn.text = U.Text(btn, "GameFontNormalSmall")
+        btn.text:SetPoint("RIGHT", 0, 0)
+        btn.text:SetTextColor(r, g, b)
+        btn.text:SetText(text)
+        btn:SetSize(btn.text:GetStringWidth() + 4, 16)
+        local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+        hl:SetAllPoints()
+        hl:SetColorTexture(1, 1, 1, 0.08)
+        return btn
+    end
+    details.picksClear = TextButton(T["Clear"], 1, 0.82, 0)
+    details.picksClear:SetPoint("RIGHT", details, "RIGHT", -DX, 0)
+    details.picksClear:SetPoint("TOP", details.picksLabel, "TOP", 0, 2)
+    details.picksClear:SetScript("OnClick", function()
+        PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_OFF)
+        Untick(SelectedList())
+    end)
+    U.Tooltip(details.picksClear, T["Clear"], T["Untick everything you've picked."])
+    details.picksFix = TextButton(T["Untick 1 to check"], 1, 0.47, 0.33)
+    details.picksFix:SetPoint("RIGHT", details.picksClear, "LEFT", -12, 0)
+    details.picksFix:SetScript("OnClick", function(self)
+        PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_OFF)
+        Untick(self.ids or {})
+    end)
+    U.Tooltip(details.picksFix, T["Untick the ones to check"],
+        T["Untick the activities with something in the way: no XP, a lockout, or a key you haven't got."])
 
     -- Bottom: error / status, then Back-or-Delist and List
     page.post = U.RedButton(page, LFG_POST_GROUP_SOLO or T["List self"], 150, 24)
@@ -1394,14 +1809,23 @@ function ns.BuildListingPage(f, p)
                 L.LoadActiveEntry()
                 LoadRoles()
             end
-        elseif not L.dirty and HasVoiceModes() and C_VoiceChat and C_VoiceChat.GetActiveChannelID then
-            -- Default voice choice from the voice channel you're in, as the game does.
-            local inChannel = C_VoiceChat.GetActiveChannelID()
-            if inChannel and Enum.VoiceProviderID and C_VoiceChat.GetActiveVoiceProviderID then
-                L.voiceMode = C_VoiceChat.GetActiveVoiceProviderID() == Enum.VoiceProviderID.Discord
-                    and Enum.LFGEntryVoiceMode.Discord or Enum.LFGEntryVoiceMode.Legacy
-            else
-                L.voiceMode = Enum.LFGEntryVoiceMode.None
+        else
+            -- Not listed: start from your last listing's playstyle and voice chat, so the form
+            -- is mostly filled in already.
+            local last = SeekerLFGCharDB and SeekerLFGCharDB.lastListing
+            if not L.playstyle and last then L.playstyle = last.generalPlaystyle end
+            if not L.dirty and HasVoiceModes() and C_VoiceChat and C_VoiceChat.GetActiveChannelID then
+                -- The voice channel you're in, as the game does; else last time's choice.
+                local inChannel = C_VoiceChat.GetActiveChannelID()
+                if inChannel and Enum.VoiceProviderID and C_VoiceChat.GetActiveVoiceProviderID then
+                    L.voiceMode = C_VoiceChat.GetActiveVoiceProviderID() == Enum.VoiceProviderID.Discord
+                        and Enum.LFGEntryVoiceMode.Discord or Enum.LFGEntryVoiceMode.Legacy
+                else
+                    local mode = last and last.voiceMode
+                    local discordOff = mode == Enum.LFGEntryVoiceMode.Discord
+                        and not (C_Discord and C_Discord.IsVoiceEnabled and C_Discord.IsVoiceEnabled())
+                    L.voiceMode = (mode and not discordOff) and mode or Enum.LFGEntryVoiceMode.None
+                end
             end
         end
         if RequestRaidInfo then RequestRaidInfo() end

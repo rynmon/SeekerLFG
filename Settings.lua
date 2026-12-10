@@ -89,6 +89,9 @@ local function Build()
     Toggle(L["Grey out groups for raids I'm saved to"], function() return ns.db.filters.greySaved end,
         function(v) ns.db.filters.greySaved = v end,
         L["Groups listed only for raids or dungeons you're saved to (a boss down) are greyed out at the bottom. Either way they're marked with the game's lockout icon."])
+    Toggle(L["Hide groups for raids I'm saved to"], function() return ns.db.filters.hideSaved end,
+        function(v) ns.db.filters.hideSaved = v end,
+        L["Groups listed only for raids or dungeons you're saved to (a boss down) aren't shown at all."])
     Toggle(L["Light up the seat I'd fill"], function() return ns.db.markMySeat ~= false end,
         function(v) ns.db.markMySeat = v end,
         L["On a group's card, the first open seat shows one of your roles they still need, lit green. Your roles are the ones on the List yourself page."])

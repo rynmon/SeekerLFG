@@ -110,8 +110,17 @@ local function TryCreate(frameType, name, parent, template)
     if ok then return f end
 end
 
+-- Whether the game has this atlas. Asked for every card on every redraw, and the answer never
+-- changes, so each is looked up once.
+local atlasKnown = {}
 local function HasAtlas(atlas)
-    return atlas and C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(atlas) ~= nil
+    if not atlas then return false end
+    local known = atlasKnown[atlas]
+    if known == nil then
+        known = C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(atlas) ~= nil or false
+        atlasKnown[atlas] = known
+    end
+    return known
 end
 
 -- The game's own font objects at their own sizes, as its group finder uses them (so text also
@@ -1879,6 +1888,7 @@ function ns.FilterSummary()
     if F.hideFar then Add(L["Hide far away"]) end
     if F.hideUnknown then Add(L["Hide unknown levels"]) end
     if F.hideOld then Add(L["Hide old listings"]) end
+    if F.hideSaved then Add(L["Hide raids I'm saved to"]) end
     if F.text and F.text ~= "" then Add("\"" .. F.text .. "\"") end
     local words = #ns.HiddenWords()
     if words > 0 then Add((words == 1 and L["%d hidden word"] or L["%d hidden words"]):format(words)) end
@@ -2029,7 +2039,8 @@ local function PickDefaultCategory()
     db.categoryID = nil
     ns.ClearActivitySelection()
     for _, c in ipairs(cats) do
-        if c.name:lower():find("dungeon") then db.categoryID = c.id break end
+        -- The game's Dungeons category is 2 in every language; the name is an English fallback.
+        if c.id == 2 or (c.name or ""):lower():find("dungeon") then db.categoryID = c.id break end
     end
     db.categoryID = db.categoryID or (cats[1] and cats[1].id)
 end
@@ -2370,7 +2381,9 @@ end
 -- Listed or not: the eye portrait animates while you're listed (as the game's does), the
 -- browse page offers Delist, and the listing page reloads.
 function ns.UpdateListedState()
-    if not frame then return end
+    -- Closed, there's nothing to update: opening the window runs this (raids send roster updates
+    -- by the dozen).
+    if not (frame and frame:IsShown()) then return end
     local listed = ns.HasListing()
     local eye = frame.eye
     if eye and eye.SetStaticMode and frame.eyeListed ~= listed then
@@ -2387,7 +2400,8 @@ function ns.UpdateListedState()
     if frame.listBtn then frame.listBtn:SetShown(not listed) end
     -- List again beside it, when there's a last listing to repeat.
     if frame.relistBtn then
-        frame.relistBtn:SetShown(not listed and ns.CanEditListing() and ns.LastListingText and ns.LastListingText() and true or false)
+        frame.relistBtn:SetShown(not listed and ns.CanEditListing() and ns.LastListingText and ns.LastListingText()
+            and not ns.RelistMissingKey() and true or false)
     end
     if ns.RefreshListingPage and frame.pages.listing and frame.pages.listing:IsShown() then ns.RefreshListingPage() end
 end
@@ -2983,13 +2997,14 @@ local function BuildFrame()
     f:HookScript("OnHide", function()
         if f.statusTicker then f.statusTicker:Cancel() f.statusTicker = nil end
     end)
-    f:SetScript("OnShow", function()
+    -- Hooked, not set: SetScript would drop the hooks above (the status ticker, ending a drag).
+    f:HookScript("OnShow", function()
         PlaySound(SOUNDKIT.IG_CHARACTER_INFO_OPEN)
         if RequestRaidInfo then RequestRaidInfo() end -- lockouts, for the cards
         ns.ShowTab(db.tab or "browse")
         ns.UpdateListedState()
     end)
-    f:SetScript("OnHide", function()
+    f:HookScript("OnHide", function()
         PlaySound(SOUNDKIT.IG_CHARACTER_INFO_CLOSE)
     end)
 end
@@ -3169,6 +3184,11 @@ function ns.ShowOptionsMenu(owner)
         sort:CreateCheckbox(L["Grey out groups for raids I'm saved to"],
             function() return ns.db.filters.greySaved end, function()
                 ns.db.filters.greySaved = not ns.db.filters.greySaved
+                ns.Render()
+            end)
+        sort:CreateCheckbox(L["Hide groups for raids I'm saved to"],
+            function() return ns.db.filters.hideSaved end, function()
+                ns.db.filters.hideSaved = not ns.db.filters.hideSaved
                 ns.Render()
             end)
         root:CreateCheckbox(L["Show XP as symbols too"], function() return ns.db.xpMarks end, function()
@@ -3365,6 +3385,7 @@ local COMMANDS = {
     { "hidewords <a, b>", L["hide listings whose title or note has any of these words (empty clears)"] },
     { "fill", L["leaders: show the players who'd fill your group's missing roles"] },
     { "relist", L["list yourself again as you were last time"] },
+    { "post", L["post your listing in the LookingForGroup channel"] },
     { "ready", L["where your party is, for its dungeon"] },
     { "whispers", L["the whispers you've had while listed (People tab)"] },
     { "grouped", L["the players you've grouped with (People tab)"] },
@@ -3462,6 +3483,8 @@ SlashCmdList.SEEKERLFG = function(raw)
         ns.ShowPeople("grouped")
     elseif msg == "relist" then
         ns.Relist()
+    elseif msg == "post" then
+        ns.PostToChat()
     elseif msg == "ready" then
         ns.ShowReady()
     elseif msg:match("^selftest") or msg:match("^test") then

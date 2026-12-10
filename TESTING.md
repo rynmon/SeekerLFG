@@ -72,6 +72,12 @@ Type `/seeker selftest`. It checks the game functions, templates, art, fonts and
 - [ ] While listed, tick another dungeon, switch to Browse and back: your unsaved change is still there.
 - [ ] Straight after logging in (without opening the game's window), the description box is there.
 - [ ] Messages: click a placeholder button, close the window and reopen it: the placeholder is still in the message.
+- [ ] Below 60: the Raids button says "3 above your level", and List again doesn't offer a raid.
+- [ ] Delist, /reload, open List yourself: the playstyle and voice chat are last listing's.
+- [ ] Listed, in the LookingForGroup channel: Post in LFG chat posts the line its tooltip shows; a second click within a minute says to wait; the button then says "Posted 1m ago".
+- [ ] Not in the LookingForGroup channel: Post in LFG chat says to /join it.
+- [ ] Saved to a raid (a boss down): the Raids button says "1 saved"; Hide groups for raids I'm saved to (cog menu) hides its groups.
+- [ ] Last listed for Onyxia's Lair without the Drakefire Amulet, at 60: List again is greyed out and its tooltip says why.
 
 ## 5. With other players
 
@@ -83,6 +89,7 @@ Type `/seeker selftest`. It checks the game functions, templates, art, fonts and
 - [ ] In a party, not as leader or assistant: Invite is greyed out, and its tooltip says why.
 - [ ] In a party with a higher-level member: the activity menu's sections, the status line and the List yourself warnings use their level.
 - [ ] A group of more than five (a raid listing): the row shows counts per role, and the tooltip groups more than ten members by role.
+- [ ] In a raid: under the preview, your raid by class; pointing at it names who's in each class.
 
 ## 6. Who
 

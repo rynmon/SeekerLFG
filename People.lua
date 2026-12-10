@@ -328,6 +328,7 @@ do
         "ZONE_CHANGED_NEW_AREA", "PLAYER_ENTERING_WORLD", "PLAYER_LOGIN" }) do
         pcall(ev.RegisterEvent, ev, e)
     end
+    local scanPending = false
     ev:SetScript("OnEvent", function(_, event, a1, a2, ...)
         if event == "CHAT_MSG_WHISPER" then
             local guid = select(10, ...) -- the event's 12th argument
@@ -336,19 +337,27 @@ do
             pcall(OnWhisper, a1, a2, guid)
         elseif event == "CHAT_MSG_WHISPER_INFORM" then
             if not ns.IsSecret(a2) then pcall(OnWhisperSent, a2) end
+        elseif event == "GROUP_ROSTER_UPDATE" then
+            -- Once per burst: a raid sends these by the dozen.
+            if scanPending then return end
+            scanPending = true
+            C_Timer.After(0.5, function()
+                scanPending = false
+                pcall(ScanGroup)
+                -- Whoever just joined your group is done with: their whisper comes off the list.
+                if next(inbox) then
+                    local changed = false
+                    for key in pairs(inbox) do
+                        if InMyGroup(key) then inbox[key] = nil changed = true end
+                    end
+                    if changed then Refresh() end
+                end
+            end)
         else
             if event == "PLAYER_LOGIN" then
                 C_Timer.NewTicker(30, function() pcall(ScanGroup) end)
             end
             pcall(ScanGroup)
-            -- Whoever just joined your group is done with: their whisper comes off the list.
-            if event == "GROUP_ROSTER_UPDATE" and next(inbox) then
-                local changed = false
-                for key in pairs(inbox) do
-                    if InMyGroup(key) then inbox[key] = nil changed = true end
-                end
-                if changed then Refresh() end
-            end
         end
     end)
 end
@@ -931,7 +940,17 @@ function ns.BuildPeoplePage(f, p)
     -- Lookups answered, notes changed, who's listed: keep the rows current while the page is open.
     local ev = CreateFrame("Frame", nil, page)
     for _, e in ipairs({ "WHO_LIST_UPDATE", "GROUP_ROSTER_UPDATE", "PARTY_LEADER_CHANGED" }) do pcall(ev.RegisterEvent, ev, e) end
-    ev:SetScript("OnEvent", function() C_Timer.After(0.1, Render) end)
+    -- One redraw for a burst of events (a raid's roster updates come by the dozen), and none
+    -- while the page is closed.
+    local pending = false
+    ev:SetScript("OnEvent", function()
+        if pending or not page:IsShown() then return end
+        pending = true
+        C_Timer.After(0.1, function()
+            pending = false
+            Render()
+        end)
+    end)
     page:SetScript("OnShow", function()
         page.whispersTab:UpdateLook()
         page.groupedTab:UpdateLook()

@@ -29,7 +29,7 @@ Seeker LFG replaces Forever's Looking for Group window with one that looks and f
 - **Groups from chat:** groups and players looking for a dungeon in chat channels ("LF2M SM Arm need heal") appear beside the group finder's listings, marked chat, with the same filters.
 - **Whom you've asked:** cards show when you've asked a group to join or invited a player, and whether they replied, declined or joined.
 - **The seat you'd fill:** a group's first open seat shows one of your roles they still need, lit green.
-- **Lockouts:** groups for a raid or dungeon you're saved to show the game's lockout icon, and ones listed only for those are greyed out at the bottom.
+- **Lockouts:** groups for a raid or dungeon you're saved to show the game's lockout icon, and ones listed only for those are greyed out at the bottom (or hidden, with **Hide groups for raids I'm saved to** in the cog menu).
 - **Fill my group:** for leaders, one click shows the players who'd fill your group's missing roles, with full XP for it. **Invite N to fill** on the Players list then invites the ones at the top who'd fill your open seats (scarce roles first, full XP, not already asked), after showing you who.
 - **Raids:** Barrow Deeps, Hyjal Summit and Onyxia's Lair are covered too. Filling your group and the role alerts go by the raid's size (10, 20 or 40), and you're warned when you haven't got the Drakefire Amulet that Onyxia's Lair needs.
 - **Find a dungeon fast:** search boxes on the List yourself page and in Browse's activity menu, by name or the usual short one ("brd", "mara").
@@ -48,7 +48,9 @@ Seeker LFG replaces Forever's Looking for Group window with one that looks and f
 
 *Listing a group of three: pick a category, your role and a playstyle, and see how others will see you.*
 
-Click **Create Listing** on Browse (or the eye tab) to start: from Browse, it starts with the category and dungeons you're browsing already picked. **List again** (the List again button beside Create Listing, the List again button beside "Not listed" on the List yourself page, `/seeker relist`, or a key in Keybindings > Seeker LFG) lists you as you were last time, with the same dungeons, playstyle and voice chat, in one click. Pick a category, tick what you're listing for, and choose a playstyle, voice chat, a description, your roles and "new player friendly". A preview shows how other players will see your listing. When you're in a group, you get the role dropdown and a role check, and only the leader can change the listing. While you're listed, the page (and the minimap button's tooltip) shows how long you've been up and how many whispers it's brought, so you know when to change your description.
+Click **Create Listing** on Browse (or the eye tab) to start: from Browse, it starts with the category and dungeons you're browsing already picked. **List again** (the List again button beside Create Listing, the List again button beside "Not listed" on the List yourself page, `/seeker relist`, or a key in Keybindings > Seeker LFG) lists you as you were last time, with the same dungeons, playstyle and voice chat, in one click. Pick a category, tick what you're listing for, and choose a playstyle, voice chat, a description, your roles and "new player friendly". A preview shows how other players will see your listing. When you're in a group, you get the role dropdown and a role check, and only the leader can change the listing. While you're listed, the page (and the minimap button's tooltip) shows how long you've been up and how many whispers it's brought, so you know when to change your description. The page starts with your last listing's playstyle and voice chat.
+
+**Post in LFG chat** (on the List yourself page while you're listed, or `/seeker post`) posts your listing in the LookingForGroup channel for players who look there rather than in the group finder: "LF3M Hyjal Summit, need 1 tank, 2 heal", or "LFG Hyjal Summit: 60 Priest, heal" on your own. In a raid, the page also shows your raid by class.
 
 A small **Party ready** window (`/seeker ready`) shows where everyone in your party is and how many zones from the entrance, with a whisper button for each and **Tell the party where to meet** ("Meet at the Maraudon entrance in Desolace"). It closes once you're inside. To have it open by itself whenever your party fills for a dungeon, switch on **Show who's where when my party fills** in Options > AddOns > Seeker LFG.
 
@@ -117,6 +119,7 @@ Install it from CurseForge (the CurseForge app, with WoW Forever picked), or by 
 | `/seeker hidewords <a, b>` | Hide listings that mention any of these words (leave empty to clear) |
 | `/seeker fill` | Leaders: show the players who'd fill your group's missing roles |
 | `/seeker relist` | List yourself again as you were last time |
+| `/seeker post` | Post your listing in the LookingForGroup channel |
 | `/seeker ready` | Where your party is, for its dungeon (the Party ready window) |
 | `/seeker whispers` / `grouped` | The People tab: whispers while you're listed, or players you've grouped with |
 | `/seeker setup [name]` / `setup save <name>` | Switch to a saved filter setup, or save your current filters |

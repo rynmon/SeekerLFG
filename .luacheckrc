@@ -93,6 +93,7 @@ read_globals = {
     "GetBuildInfo",
     "GetClassInfo",
     "GetCursorPosition",
+    "GetChannelList",
     "GetCVar",
     "GetCVarBool",
     "GetGeneralPlaystyleString",
